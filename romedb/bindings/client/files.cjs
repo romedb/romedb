@@ -103,7 +103,7 @@ function createDatabaseFiles(connection) {
       const text = query.toString();
       return request('GET', text ? `?${text}` : '', undefined, call(options));
     },
-    /** Changes name, description, tags or metadata. Size, type and checksum never change. */
+    /** Changes name, description, tags, metadata or visibility. Size, type and checksum never change. */
     async update(fileId, changes, options) {
       if (!plainObject(changes)) throw new TypeError('file changes require an object');
       return request('PATCH', `/${id(fileId, 'fileId')}`, changes, call(options), true);
