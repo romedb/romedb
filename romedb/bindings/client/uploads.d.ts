@@ -27,6 +27,15 @@ export interface ManagedFile {
   updatedAt: number;
   /** Only on a file a processing job made: the file it was made from, and how. */
   source?: { fileId: string; kind: 'image' | 'media' | 'text' | 'ai'; recipe: { [key: string]: unknown } };
+  /**
+   * 'public' when anyone may read the file at `publicUrl` without a credential. RomeDB Cloud
+   * only: a local server has no public files and leaves the field out.
+   */
+  visibility?: 'public' | 'private';
+  /** Only on a public file: the address of its bytes. */
+  publicUrl?: string;
+  /** Only on a public file: the address of a page that shows or plays it, for an `<iframe>`. */
+  embedUrl?: string;
 }
 
 export type UploadState = 'pending' | 'uploading' | 'verifying' | 'ready' | 'aborted' | 'expired' | 'rejected';

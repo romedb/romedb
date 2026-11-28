@@ -170,12 +170,15 @@ export interface ImageRecipe {
 }
 /**
  * What a video or audio job makes. 'poster': one frame as a picture. 'mp4': H.264 video with
- * AAC sound, never larger than the source. 'audio': the sound alone.
+ * AAC sound, never larger than the source. 'audio': the sound alone. 'hls': a streaming
+ * package, the video at several sizes cut into segments of 4 seconds, as one tar archive of
+ * standard HLS files.
  */
 export type MediaRecipe =
   | { output: 'poster'; /** Seconds from the start, default 1. */ at?: number; width?: number; format?: 'jpeg' | 'png' | 'webp'; quality?: number }
   | { output: 'mp4'; /** Default 720. */ height?: 240 | 360 | 480 | 720 | 1080; /** Default true. */ audio?: boolean }
-  | { output: 'audio'; /** 'aac' (an .m4a file, the default) or 'mp3'. */ format?: 'aac' | 'mp3'; /** Kilobits a second, default 128. */ bitrate?: 64 | 96 | 128 | 192 };
+  | { output: 'audio'; /** 'aac' (an .m4a file, the default) or 'mp3'. */ format?: 'aac' | 'mp3'; /** Kilobits a second, default 128. */ bitrate?: 64 | 96 | 128 | 192 }
+  | { output: 'hls'; /** The sizes to make, default 360, 480, 720 and 1080. A size above the video's own is left out. */ heights?: (240 | 360 | 480 | 720 | 1080)[] };
 /**
  * What an AI job makes. 'summary' and 'embeddings' take a text file of at most 1 MiB;
  * 'transcript' takes an audio file of at most 20 MiB.
@@ -224,7 +227,11 @@ export interface DatabaseFiles {
   /** One page, oldest first unless order is 'desc'. Pass `next` as `after` for the following page. */
   list(page?: { after?: string; limit?: number; order?: 'asc' | 'desc' }, options?: RequestOptions): Promise<{ files: ManagedFile[]; next: string | null }>;
   /** Changes the fields an application owns. Size, type and checksum never change. */
-  update(fileId: string, changes: { name?: string; description?: string; tags?: string[]; metadata?: { [key: string]: unknown } }, options?: RequestOptions): Promise<ManagedFile>;
+  /**
+   * Changes name, description, tags or metadata. `visibility: 'public'` gives the file a
+   * public address that anyone can read (RomeDB Cloud, on a paid plan); 'private' ends it.
+   */
+  update(fileId: string, changes: { name?: string; description?: string; tags?: string[]; metadata?: { [key: string]: unknown }; visibility?: 'public' | 'private' }, options?: RequestOptions): Promise<ManagedFile>;
   /**
    * A URL that downloads the file from storage until it expires (default 300 seconds, at
    * most 7 days). Anyone who has the URL can use it, and it cannot be taken back: check the
