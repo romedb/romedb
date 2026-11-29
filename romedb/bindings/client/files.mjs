@@ -154,7 +154,8 @@ function createDatabaseFiles(connection) {
     /** The files made from a file, oldest first: { files }. */
     async derivatives(fileId, options) { return request('GET', `/${id(fileId, 'fileId')}/derivatives`, undefined, call(options)); },
     /**
-     * Waits until a job is 'ready', 'failed' or 'canceled' and returns it: { waitMs?
+     * Waits until a job has ended ('ready', 'skipped', 'failed' or 'canceled') and returns
+     * it: { waitMs?
      * (120,000), intervalMs? (1,000), signal?, timeoutMs? }. When the wait is over first,
      * it throws RDB_TIMEOUT; the job goes on in Cloud.
      */
@@ -166,7 +167,8 @@ function createDatabaseFiles(connection) {
       const deadline = Date.now() + waitMs;
       for (;;) {
         const job = await this.job(jobId, call(wait));
-        if (['ready', 'failed', 'canceled'].includes(job.state)) return job;
+        // 'skipped': a size of a set (skipLarger) that the picture is not larger than; nothing was made.
+        if (['ready', 'skipped', 'failed', 'canceled'].includes(job.state)) return job;
         if (Date.now() + intervalMs > deadline) throw new ClientError('RDB_TIMEOUT', 'The job is still running', 'read-failed');
         await new Promise((resolve, reject) => {
           const timer = setTimeout(() => { wait.signal?.removeEventListener('abort', stop); resolve(); }, intervalMs);

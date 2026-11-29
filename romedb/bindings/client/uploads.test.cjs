@@ -223,6 +223,16 @@ test('db.files sends each call to its route with the connection token', async ()
   await assert.rejects(db.files.list(), error => error instanceof ClientError && error.code === 'RDB_CLOSED');
 });
 
+test('waitForJob returns a skipped size at once: it has ended and made nothing', async () => {
+  const job = 'bbbbbbbb-bbbb-8bbb-8bbb-bbbbbbbbbbbb', states = ['queued', 'skipped'];
+  const reason = { code: 'not_smaller', message: 'The picture is 1200 × 800, not larger than this size' };
+  const { calls, fetch } = backend(() => json({ id: job, kind: 'image', recipe: { width: 1600, fit: 'inside', format: 'webp', quality: 80, skipLarger: true }, state: states.shift() ?? 'running', reason }));
+  const db = await connect({ url: cloud, token: 'header.payload.signature', fetch, warm: false });
+  const done = await db.files.waitForJob(job, { intervalMs: 100, waitMs: 5000 });
+  assert.deepEqual([done.state, done.reason, done.file, calls.length], ['skipped', reason, undefined, 2]);
+  await db.close();
+});
+
 test('db.files asks for a processing job, reads it, waits for it, cancels it and lists what was made', async () => {
   const file = '01939b2e-7c1a-7000-8000-000000000001', job = 'bbbbbbbb-bbbb-8bbb-8bbb-bbbbbbbbbbbb';
   const states = ['queued', 'running', 'ready'];
