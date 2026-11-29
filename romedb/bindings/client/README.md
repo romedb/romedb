@@ -268,7 +268,7 @@ file made from a stored image:
 
 ```js
 const job = await db.files.process(file.id, { kind: 'image', recipe: { width: 640, format: 'webp' } });
-const done = await db.files.waitForJob(job.id);         // 'ready', 'failed' or 'canceled'
+const done = await db.files.waitForJob(job.id);         // 'ready', 'skipped', 'failed' or 'canceled'
 if (done.state === 'ready') {
   const { url } = await db.files.createDownloadUrl(done.file.id, { disposition: 'inline' });
 }
@@ -282,6 +282,11 @@ file of its own: it has an id, counts in your storage allowance, and has
 its metadata is removed. The same file and recipe is the same job, so asking twice does
 the work once. Deleting the source deletes the files made from it. `process` and
 `cancelJob` need `files:write`.
+
+**Picture sizes.** With `skipLarger: true`, a size is made only from a picture larger than
+it: a job for 1,600 wide on a picture 1,200 wide ends as `'skipped'`, with `reason`, and
+makes no file. In RomeDB Cloud, `derivatives` also gives `responsive`, the sizes of a
+picture in each format, narrowest first, with `srcset` filled in when the picture is public.
 
 **Video and audio.** The kind `media` makes a poster picture, an MP4 or the sound alone
 from a stored video or audio file:

@@ -167,6 +167,11 @@ export interface ImageRecipe {
   format?: 'jpeg' | 'png' | 'webp' | 'avif';
   /** 1 to 100, default 80. Not used for 'png'. */
   quality?: number;
+  /**
+   * A size of a set, for `srcset`: when the picture is not larger than the width and height
+   * asked for, no file is made and the job ends as 'skipped'. Needs width or height. Default false.
+   */
+  skipLarger?: boolean;
 }
 /**
  * What a video or audio job makes. 'poster': one frame as a picture. 'mp4': H.264 video with
@@ -198,6 +203,16 @@ export type FileJobRequest = (
   /** Who asked, in the application's own terms. Kept as the new file's `createdBy`; default: the source's. */
   subject?: string;
 };
+/**
+ * A picture's sizes in one format, narrowest first: the files an image job made by scaling
+ * it whole (`fit: 'inside'`), so each has its shape. `srcset` is the text of the attribute
+ * when every size is public, and null otherwise.
+ */
+export interface ResponsiveSet {
+  mediaType: string;
+  srcset: string | null;
+  candidates: { fileId: string; width: number; height: number; publicUrl?: string }[];
+}
 export interface FileJob {
   id: string;
   databaseId: string;
@@ -206,12 +221,15 @@ export interface FileJob {
   kind: 'image' | 'media' | 'text' | 'ai';
   /** The recipe with every default written out. */
   recipe: ImageRecipe | MediaRecipe | AiRecipe | { [key: string]: never };
-  state: 'queued' | 'running' | 'ready' | 'failed' | 'canceled';
+  /** 'skipped': an image job with skipLarger whose picture is not larger than the size; it made no file. */
+  state: 'queued' | 'running' | 'ready' | 'skipped' | 'failed' | 'canceled';
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
   /** On a failed or canceled job. Codes: bad_image, bad_media, bad_document, bad_text, no_text, no_video, no_audio, too_long, too_many_pixels, timeout, too_large, ai_failed, store, source_gone, allowance, lost, canceled, failed. */
   error?: { code: string; message: string };
+  /** On a skipped job: why nothing was made. Code: not_smaller. */
+  reason?: { code: string; message: string };
   /** On a ready job: the file it made. */
   file?: ManagedFile;
 }
@@ -256,9 +274,12 @@ export interface DatabaseFiles {
   job(jobId: string, options?: RequestOptions): Promise<FileJob>;
   /** Stops a job that has not finished. Needs `files:write`. */
   cancelJob(jobId: string, options?: RequestOptions): Promise<FileJob>;
-  /** The files made from a file, oldest first. */
-  derivatives(fileId: string, options?: RequestOptions): Promise<{ files: ManagedFile[] }>;
-  /** Waits until the job is 'ready', 'failed' or 'canceled'. Throws RDB_TIMEOUT after waitMs (default 120,000); the job goes on in Cloud. */
+  /**
+   * The files made from a file, oldest first, and `responsive`: a picture's sizes in each
+   * format, for `srcset`. RomeDB Cloud gives `responsive`; `romedb serve` does not.
+   */
+  derivatives(fileId: string, options?: RequestOptions): Promise<{ files: ManagedFile[]; responsive?: ResponsiveSet[] }>;
+  /** Waits until the job has ended: 'ready', 'skipped', 'failed' or 'canceled'. Throws RDB_TIMEOUT after waitMs (default 120,000); the job goes on in Cloud. */
   waitForJob(jobId: string, wait?: { waitMs?: number; intervalMs?: number; signal?: AbortSignal; timeoutMs?: number }): Promise<FileJob>;
   /** The organization's stored bytes, allowance and monthly charge. Needs an organization key. */
   usage(options?: RequestOptions): Promise<FileUsage>;
