@@ -9,6 +9,10 @@ which stays accepted for the reasons in the 0.2.26 review below.
 No shipping package changed from 0.2.32 other than the nine RomeDB workspace
 packages, which move to 0.2.33. The client changes add no dependency.
 
+At release time, the same scan of build commit `95c8b868` against the advisory
+database, still at `3eebb903ba6c43f60c57dc0e15fa61eef06231d1` (1,571 advisories),
+found the same accepted finding and no other.
+
 ## Dependency security review for 0.2.32
 Reviewed 2026-11-28 for the Linux x64 0.2.32 candidate. The exact lockfile scan
 covers 361 package/version identities against the RustSec advisory database at
