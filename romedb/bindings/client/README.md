@@ -297,6 +297,31 @@ An MP4 is H.264 video with AAC sound at 240, 360, 480, 720 or 1080 lines, never 
 than the source. A source may be 8 GB and 2 hours long. Video work takes minutes, so give
 `waitForJob` a longer `waitMs`, or read the job later with `db.files.job(id)`.
 
+**Streaming.** `output: 'hls'` makes a streaming package from a video: the video at 360,
+480, 720 and 1080 lines (never above its own size), cut into segments of 4 seconds, so a
+player changes quality with the viewer's connection. The result is one file,
+`name-hls.tar`, a tar archive of standard HLS files.
+
+```js
+await db.files.process(video.id, { kind: 'media', recipe: { output: 'hls' } });
+```
+
+**Public files and embeds.** A file is private: only your backend reads it, with download
+URLs that expire. Make it public to give it an address that anyone can open and that a
+website can show:
+
+```js
+const shared = await db.files.update(video.id, { visibility: 'public' });
+shared.publicUrl;   // the file's bytes, for <img src> or a link
+shared.embedUrl;    // a page that plays or shows it: <iframe src="..." allowfullscreen>
+await db.files.update(video.id, { visibility: 'private' });   // the addresses stop working
+```
+
+The embed page plays the streaming package when the video has one, and the file itself
+otherwise. The files that jobs made from a file are public with it. Public files need a
+paid plan, and anyone who has the address can read the file, so publish only what may be
+seen by all. A local `romedb serve` has no public files.
+
 **Text and AI.** The kind `text` gives the text of a PDF, an HTML page, a plain file or a
 picture (English) as a text file, without any model. The kind `ai` gives a summary or the
 embeddings of a text file, or the transcript of an audio file:

@@ -91,6 +91,8 @@ PDF, plain text, audio and video; every other type downloads as an attachment.
 
 - **No processing.** `POST /files/{id}/jobs`, `GET` and `DELETE /files/jobs/{id}` and
   `GET /files/{id}/derivatives` return 503 `File processing is unavailable`.
+- **No public files.** `PATCH /files/{id}` with `visibility` returns 400 `File update`, and
+  a file record has no `visibility`, `publicUrl` or `embedUrl`.
 - **No allowance and no charge.** Usage reports the plan `local`, an allowance of
   9,007,199,254,740,991 bytes and a charge of 0. The disk is the only limit on stored
   bytes. Rules that do not depend on a plan stay: 100 open uploads for a database, names

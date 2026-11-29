@@ -45,6 +45,15 @@ async function clientTypes() {
   const film = await remote.files.process(storedId, { kind: 'media', recipe: { output: 'mp4', height: 720, audio: false } });
   void remote.files.process(storedId, { kind: 'media', recipe: { output: 'poster', at: 2.5, width: 640, format: 'webp' } });
   void remote.files.process(storedId, { kind: 'media', recipe: { output: 'audio', format: 'mp3', bitrate: 96 } });
+  void remote.files.process(storedId, { kind: 'media', recipe: { output: 'hls' } });
+  void remote.files.process(storedId, { kind: 'media', recipe: { output: 'hls', heights: [360, 720] } });
+  // @ts-expect-error a streaming package has no such size
+  void remote.files.process(storedId, { kind: 'media', recipe: { output: 'hls', heights: [700] } });
+  const shared = await remote.files.update(storedId, { visibility: 'public' });
+  const address: string | undefined = shared.visibility === 'public' ? shared.publicUrl ?? shared.embedUrl : undefined;
+  void address;
+  // @ts-expect-error a file is public or private
+  await remote.files.update(storedId, { visibility: 'unlisted' });
   const filmKind: 'image' | 'media' | 'text' | 'ai' = film.kind;
   void filmKind;
   void remote.files.process(storedId, { kind: 'text' });
