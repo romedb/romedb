@@ -103,7 +103,8 @@ impl DirectoryService {
                 databases: Vec::new(),
             },
         };
-        let files = database_files(&root)?;
+        let mut files = database_files(&root)?;
+        files.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
         manifest
             .databases
             .retain(|entry| files.iter().any(|(id, _)| id == &entry.id));
@@ -140,10 +141,10 @@ impl DirectoryService {
 
     pub fn list(&self, origin: &str) -> Result<Value> {
         let state = self.state()?;
-        let mut databases: Vec<&Entry> = state.manifest.databases.iter().collect();
-        databases.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
-        Ok(json!({"databases": databases
-            .into_iter()
+        Ok(json!({"databases": state
+            .manifest
+            .databases
+            .iter()
             .map(|entry| self.describe(entry, origin))
             .collect::<Vec<_>>()}))
     }
@@ -572,4 +573,42 @@ fn timestamp(time: SystemTime) -> String {
         of_day / 1000 % 60,
         of_day % 1000
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed_names(service: &DirectoryService) -> Vec<String> {
+        service.list("http://localhost").unwrap()["databases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn databases_are_listed_in_the_order_they_were_made_when_the_clock_steps_back() {
+        let root = tempfile::tempdir().unwrap();
+        let service = DirectoryService::open(root.path(), true, 4).unwrap();
+        let made = ["site-one", "site-two", "site-three"];
+        for name in made {
+            service
+                .create(&format!(r#"{{"name":"{name}"}}"#), "http://localhost")
+                .unwrap();
+        }
+        {
+            let mut state = service.state().unwrap();
+            let times = [
+                "2026-12-18T00:00:02.000Z",
+                "2026-12-18T00:00:01.000Z",
+                "2026-12-18T00:00:01.000Z",
+            ];
+            for (entry, time) in state.manifest.databases.iter_mut().zip(times) {
+                entry.created_at = time.into();
+            }
+        }
+        assert_eq!(listed_names(&service), made);
+    }
 }

@@ -61,7 +61,7 @@ another process.
 
 | Method and path | Reply |
 | --- | --- |
-| `GET .../databases` | 200 `{databases: [entry]}`, oldest first |
+| `GET .../databases` | 200 `{databases: [entry]}`, in the order the databases were made |
 | `POST .../databases` `{name}` | 201 `entry` for a new MVCC database; the same name returns the existing one |
 | `GET .../databases/{id}` | 200 `entry` plus the service details (`sequence`, `serviceVersion`, `engineVersion`, `journalMode`, `capabilities`, `limits`) |
 | `DELETE .../databases/{id}` | 204; closes the database and removes its file and journal files |
