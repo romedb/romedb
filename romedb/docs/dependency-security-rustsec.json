@@ -1,12 +1,12 @@
 {
-  "reviewed_at": "2026-11-29T07:21:05.678664+00:00",
-  "source_commit": "a1299db838dd76fc32a78c9b0b712a1a0eb1bbc4",
-  "cargo_lock_sha256": "7d3b53af071760fc71e897d386fa99c44b0e7f960bf141dfa7c65526a48c8bed",
+  "reviewed_at": "2026-12-18T09:46:57.786601+00:00",
+  "source_commit": "80fb74d5c27474a5e5c8c2c6680fe55601eec520",
+  "cargo_lock_sha256": "b8777976a8260bc1964a7a987fa09feb1459fa3cda3369b32ad28de07a085aad",
   "advisory_database": {
     "repository": "https://github.com/RustSec/advisory-db.git",
-    "commit": "3eebb903ba6c43f60c57dc0e15fa61eef06231d1",
-    "committed_at": "2026-11-28T09:03:49+01:00",
-    "advisory_count": 1571
+    "commit": "79da0be5562ad9d0ef2455b2ec0144c376375db4",
+    "committed_at": "2026-12-17T06:23:43-07:00",
+    "advisory_count": 1659
   },
   "scanner": "cargo-audit 0.22.2",
   "target": "x86_64-unknown-linux-gnu",
@@ -211,7 +211,7 @@
     },
     {
       "name": "crunchy",
-      "version": "0.2.3"
+      "version": "0.2.4"
     },
     {
       "name": "crypto-common",
@@ -927,35 +927,35 @@
     },
     {
       "name": "romedb",
-      "version": "0.2.33"
+      "version": "0.2.34"
     },
     {
       "name": "romedb-c",
-      "version": "0.2.33"
+      "version": "0.2.34"
     },
     {
       "name": "romedb-cli",
-      "version": "0.2.33"
+      "version": "0.2.34"
     },
     {
       "name": "romedb-node",
-      "version": "0.2.33"
+      "version": "0.2.34"
     },
     {
       "name": "romedb-protocol",
-      "version": "0.2.33"
+      "version": "0.2.34"
     },
     {
       "name": "romedb-python",
-      "version": "0.2.33"
+      "version": "0.2.34"
     },
     {
       "name": "romedb-service",
-      "version": "0.2.33"
+      "version": "0.2.34"
     },
     {
       "name": "romeql-parser",
-      "version": "0.2.33"
+      "version": "0.2.34"
     },
     {
       "name": "rquickjs",
@@ -1051,7 +1051,7 @@
     },
     {
       "name": "serde_json",
-      "version": "1.0.140"
+      "version": "1.0.157"
     },
     {
       "name": "sha1_smol",
@@ -1452,6 +1452,10 @@
     {
       "name": "zerovec-derive",
       "version": "0.11.3"
+    },
+    {
+      "name": "zmij",
+      "version": "1.0.23"
     },
     {
       "name": "zstd",

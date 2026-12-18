@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "target": "x86_64-unknown-linux-gnu",
-  "inventorySha256": "c65e76b404a422a9c3ce00699db9882e59a78170bc8ecfd2aa2ade125910e70c",
+  "inventorySha256": "f4468a50fc26b8d18340845a9eaa6cea48d35997d1b20b3815531be88b39780a",
   "scope": "Checksummed crate archive notice candidates; not complete notices or linked-binary evidence",
   "packages": [
     {
@@ -836,9 +836,9 @@
     },
     {
       "name": "crunchy",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "status": "archive_verified",
-      "archiveSha256": "43da5946c66ffcc7745f48db692ffbb10a83bfe0afd96235c5c2a4fb23994929",
+      "archiveSha256": "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5",
       "declaredLicenseFile": null,
       "noticeCandidates": [
         {
@@ -3654,22 +3654,22 @@
     },
     {
       "name": "romedb-cli",
-      "version": "0.2.33",
+      "version": "0.2.34",
       "status": "workspace_source_requires_separate_review"
     },
     {
       "name": "romedb-service",
-      "version": "0.2.33",
+      "version": "0.2.34",
       "status": "workspace_source_requires_separate_review"
     },
     {
       "name": "romedb",
-      "version": "0.2.33",
+      "version": "0.2.34",
       "status": "workspace_source_requires_separate_review"
     },
     {
       "name": "romeql-parser",
-      "version": "0.2.33",
+      "version": "0.2.34",
       "status": "workspace_source_requires_separate_review"
     },
     {
@@ -4128,9 +4128,9 @@
     },
     {
       "name": "serde_json",
-      "version": "1.0.140",
+      "version": "1.0.157",
       "status": "archive_verified",
-      "archiveSha256": "20068b6e96dc6c9bd23e01df8827e6c7e1f2fddd43c21810382803c136b99373",
+      "archiveSha256": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
       "declaredLicenseFile": null,
       "noticeCandidates": [
         {
@@ -5708,6 +5708,20 @@
           "path": "LICENSE",
           "bytes": 2195,
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2"
+        }
+      ]
+    },
+    {
+      "name": "zmij",
+      "version": "1.0.23",
+      "status": "archive_verified",
+      "archiveSha256": "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b",
+      "declaredLicenseFile": null,
+      "noticeCandidates": [
+        {
+          "path": "LICENSE-MIT",
+          "bytes": 1023,
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ]
     },
