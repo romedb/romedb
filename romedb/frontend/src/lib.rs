@@ -2133,12 +2133,15 @@ fn scalar(value: &Value) -> Result<EngineValue> {
             r.table = canonical(&r.table)?;
             EngineValue::Blob(Value::Record(r).encode()?)
         }
-        _ => {
-            return Err(Error::Validation(
-                "expected scalar or record index value".into(),
-            ))
-        }
+        Value::Array(_) => return Err(not_scalar("an array")),
+        Value::Object(_) => return Err(not_scalar("an object")),
+        Value::Vector(_) => return Err(not_scalar("a vector")),
     })
+}
+fn not_scalar(kind: &str) -> Error {
+    Error::Validation(format!(
+        "{kind} cannot be compared, sorted, indexed or used as a scalar value"
+    ))
 }
 fn index_scalar(value: &Value) -> Result<EngineValue> {
     // Binary data and record IDs share the engine BLOB storage class, but must

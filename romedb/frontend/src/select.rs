@@ -2692,6 +2692,14 @@ impl Scope {
                     self.sql_argument(b)?;
                     return Ok(());
                 }
+                if matches!(op, Operator::Is | Operator::IsNot) {
+                    if null_literal(b) {
+                        return self.null_test_operand(a);
+                    }
+                    if null_literal(a) {
+                        return self.null_test_operand(b);
+                    }
+                }
                 if matches!(
                     op,
                     Operator::Equals | Operator::NotEquals | Operator::Is | Operator::IsNot
@@ -2837,10 +2845,8 @@ impl Scope {
                 self.lower(a)?;
                 self.lower(b)?;
             }
-            Expr::Unary(UnaryOperator::Positive, e)
-            | Expr::IsNull(e)
-            | Expr::NotNull(e)
-            | Expr::Collate(e, _) => self.lower(e)?,
+            Expr::IsNull(e) | Expr::NotNull(e) => self.null_test_operand(e)?,
+            Expr::Unary(UnaryOperator::Positive, e) | Expr::Collate(e, _) => self.lower(e)?,
             Expr::Unary(_, e) => self.sql_argument(e)?,
             Expr::Cast { expr: e, .. } => self.sql_argument(e)?,
             Expr::Between {
@@ -3049,6 +3055,30 @@ impl Scope {
         }
         Ok(())
     }
+    fn null_test_operand(&self, expr: &mut Expr) -> Result<()> {
+        match expr {
+            Expr::Collate(value, _) | Expr::Unary(UnaryOperator::Positive, value) => {
+                return self.null_test_operand(value);
+            }
+            Expr::Parenthesized(values) if values.len() == 1 => {
+                return self.null_test_operand(&mut values[0]);
+            }
+            _ => {}
+        }
+        let direct_id = self.standalone_alias(expr).is_none()
+            && self
+                .field(expr)?
+                .is_some_and(|(i, path)| path == ["id"] && self.sources[i].collection.is_some());
+        let mut value = expr.clone();
+        if direct_id || !self.preserved(&mut value)? {
+            return self.lower(expr);
+        }
+        *expr = expression(&format!("__romedb_count_value({value})"))?;
+        Ok(())
+    }
+}
+fn null_literal(expr: &Expr) -> bool {
+    matches!(order_base(expr), Expr::Literal(Literal::Null))
 }
 fn result_label(expr: &Expr) -> Result<String> {
     match expr {
