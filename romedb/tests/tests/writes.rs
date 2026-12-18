@@ -308,6 +308,95 @@ fn column_list_insert_and_multirow_updates_use_pre_update_values() {
         .is_empty());
 }
 #[test]
+fn an_array_or_object_written_as_a_set_value_is_stored() {
+    let db = Database::open(":memory:").expect("open");
+    let c = db.connect().expect("connect");
+    let integers =
+        |values: &[i64]| Value::Array(values.iter().map(|n| Value::Integer(*n)).collect());
+    let record = |key: &str| {
+        Value::Record(Record {
+            table: "docs".into(),
+            key: Key::String(key.into()),
+        })
+    };
+    q(&c, "INSERT INTO docs {id:docs:a,tags:[1,2],n:1}");
+    q(&c, "INSERT INTO docs {id:docs:b,tags:[1,2],n:2}");
+    assert_eq!(
+        q(
+            &c,
+            "UPDATE docs SET tags = [5, 6] WHERE id = docs:a RETURNING tags"
+        )
+        .rows,
+        vec![vec![integers(&[5, 6])]]
+    );
+    assert_eq!(
+        q(&c, "UPDATE docs:b SET tags = [7], n = 3 RETURNING tags, n").rows,
+        vec![vec![integers(&[7]), Value::Integer(3)]]
+    );
+    let params = Parameters::from([("$last".into(), Value::String("z".into()))]);
+    let nested = c
+        .execute(
+            r#"UPDATE docs SET tags = [[1, 2], [n + 1, upper('x, y')], $last,], o = {a: 1, "b c": [docs:b, {d: 'x, y'}], e: {},}, empty = [] WHERE [n] = 1 RETURNING tags, o, empty"#,
+            &params,
+        )
+        .expect("nested values")
+        .rows;
+    assert_eq!(
+        nested,
+        vec![vec![
+            Value::Array(vec![
+                integers(&[1, 2]),
+                Value::Array(vec![Value::Integer(2), Value::String("X, Y".into())]),
+                Value::String("z".into()),
+            ]),
+            Value::Object(Document::from([
+                ("a".into(), Value::Integer(1)),
+                (
+                    "b c".into(),
+                    Value::Array(vec![
+                        record("b"),
+                        Value::Object(Document::from([("d".into(), Value::String("x, y".into()))])),
+                    ])
+                ),
+                ("e".into(), Value::Object(Document::new())),
+            ])),
+            Value::Array(Vec::new()),
+        ]]
+    );
+    q(&c, "CREATE UNIQUE INDEX docs_n ON docs (n)");
+    assert_eq!(
+        q(
+            &c,
+            "INSERT INTO docs(n, tags) VALUES(3, array::new(0)) ON CONFLICT(n) DO UPDATE SET tags = [8, 9] RETURNING tags"
+        )
+        .rows,
+        vec![vec![integers(&[8, 9])]]
+    );
+    assert_eq!(
+        q(&c, "SELECT tags FROM docs ORDER BY n").rows,
+        vec![
+            vec![Value::Array(vec![
+                integers(&[1, 2]),
+                Value::Array(vec![Value::Integer(2), Value::String("X, Y".into())]),
+                Value::String("z".into()),
+            ])],
+            vec![integers(&[8, 9])]
+        ]
+    );
+    for refused in [
+        "UPDATE docs SET o = {1: 2}",
+        "UPDATE docs SET o = {a 2}",
+        "UPDATE docs SET tags = [1, 2",
+    ] {
+        assert!(c.execute(refused, &Parameters::new()).is_err(), "{refused}");
+    }
+    assert_eq!(
+        q(&c, "SELECT o, tags FROM docs WHERE id = docs:b").rows,
+        vec![vec![Value::Null, integers(&[8, 9])]]
+    );
+}
+
+#[test]
 fn failed_statements_rollback_all_rows_and_keep_outer_transaction() {
     let (_db, c) = setup();
     assert!(c

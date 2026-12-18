@@ -273,6 +273,7 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>> {
     let mut array_depth: usize = 0;
     let mut paren_depth: usize = 0;
     let mut patch_expression = false;
+    let mut set_clauses = SetClauses::default();
     let mut statement_start = 0;
     while i < b.len() {
         if b[i].is_ascii_whitespace() {
@@ -308,7 +309,14 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>> {
         }
         let start = i;
         let (kind, text) = match b[i] {
-            b'[' if object_depth > 0 || array_depth > 0 || patch_expression => {
+            b'[' if object_depth > 0
+                || array_depth > 0
+                || patch_expression
+                || (set_clauses.open()
+                    && out
+                        .last()
+                        .is_some_and(|t: &Token| t.kind == Kind::Symbol && t.text == "=")) =>
+            {
                 i += 1;
                 (Kind::Symbol, "[".into())
             }
@@ -413,6 +421,7 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>> {
         });
         if object_depth == 0 && array_depth == 0 && paren_depth == 0 {
             let last = out.last().expect("just pushed token");
+            set_clauses.next(last);
             let statement = &out[statement_start..];
             if last.kind == Kind::Symbol && last.text == ";" {
                 patch_expression = false;
@@ -435,6 +444,33 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>> {
         }
     }
     Ok(out)
+}
+#[derive(Default)]
+pub struct SetClauses {
+    update: bool,
+    open: bool,
+}
+impl SetClauses {
+    pub fn open(&self) -> bool {
+        self.open
+    }
+    pub fn next(&mut self, token: &Token) {
+        if token.kind == Kind::Symbol && token.text == ";" {
+            *self = Self::default();
+        }
+        if token.kind != Kind::Word {
+            return;
+        }
+        if token.text.eq_ignore_ascii_case("UPDATE") {
+            self.update = true;
+        } else if token.text.eq_ignore_ascii_case("SET") {
+            self.open = self.update;
+        } else if token.text.eq_ignore_ascii_case("WHERE")
+            || token.text.eq_ignore_ascii_case("RETURNING")
+        {
+            *self = Self::default();
+        }
+    }
 }
 struct Parser<'a> {
     input: &'a str,
