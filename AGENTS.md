@@ -219,7 +219,21 @@ name (`default+fold+stem-english`). Prefix expansion now builds the expanded wor
 term queries, so a stored stem is never stemmed again. Keep it until upstream FTS
 offers folding and stemming options; the register has the regressions.
 
-Newest patch (2026-11-13): **MVCC commit scans its write set for schema rows once**,
+Newest patch (2026-12-18): **Index seeks compare the columns on the page first**,
+`local_payload_orders_cell` in `core/storage/btree.rs`, called from
+`indexbtree_move_to_inner` and `indexbtree_seek_impl`. A seek read the overflow pages of
+every cell it compared; it now reads them only when the columns on the page are equal to
+the key and more columns follow. Keep it until upstream compares an index cell without
+overflow pages that the comparison does not need; the register has the regressions.
+
+Newer patch (2026-12-18): **FTS opens take their segments from the cached searcher**,
+`chunk_load_state` in `core/index_method/fts/mod.rs`. An open of an index larger than the
+192 MiB byte cache read the dropped segments from the B-tree again on every statement,
+although the cached searcher holds them; a `search::text` on a 347 MB index read 760 MB.
+`SearcherCacheEntry::resident_segments` now gives them back. Keep it until an upstream
+open reuses the segments of a cached searcher; the register has the regression.
+
+Newer patch (2026-11-13): **MVCC commit scans its write set for schema rows once**,
 `step_build_log_record` in `core/mvcc/database/mod.rs`. The created, dropped and removed
 B-tree sets of a commit are computed on its first log-record batch and kept in
 `BuildLogRecordCtx::schema_btree_changes`, instead of being recomputed from the whole write

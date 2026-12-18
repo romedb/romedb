@@ -2281,16 +2281,23 @@ impl BTreeCursor {
                 .unwrap()
                 .cell_read_payload_ptr(cur_cell_idx as usize, payload_limits)?;
 
-            let cell_payload: &[u8] = if let Some(next_page) = first_overflow_page {
-                let res = self.process_overflow_read(payload, next_page, payload_size)?;
-                if res.is_io() {
-                    return Ok(ControlFlow::Break(res));
+            let cell_payload: &[u8] = match first_overflow_page {
+                Some(next_page)
+                    if !self.local_payload_orders_cell(
+                        payload,
+                        key_values,
+                        &record_comparer,
+                    )? =>
+                {
+                    let res = self.process_overflow_read(payload, next_page, payload_size)?;
+                    if res.is_io() {
+                        return Ok(ControlFlow::Break(res));
+                    }
+                    self.get_immutable_record()
+                        .expect("the overflow read filled the reusable record")
+                        .get_payload()
                 }
-                self.get_immutable_record()
-                    .expect("the overflow read filled the reusable record")
-                    .get_payload()
-            } else {
-                payload
+                _ => payload,
             };
 
             let (target_leaf_page_is_in_left_subtree, is_eq) = {
@@ -2904,16 +2911,23 @@ impl BTreeCursor {
                 .unwrap()
                 .cell_read_payload_ptr(cur_cell_idx as usize, payload_limits)?;
 
-            let cell_payload: &[u8] = if let Some(next_page) = first_overflow_page {
-                let res = self.process_overflow_read(payload, next_page, payload_size)?;
-                if let IOResult::IO(io) = res {
-                    return Ok(IOResult::IO(io));
+            let cell_payload: &[u8] = match first_overflow_page {
+                Some(next_page)
+                    if !self.local_payload_orders_cell(
+                        payload,
+                        key_values,
+                        &record_comparer,
+                    )? =>
+                {
+                    let res = self.process_overflow_read(payload, next_page, payload_size)?;
+                    if let IOResult::IO(io) = res {
+                        return Ok(IOResult::IO(io));
+                    }
+                    self.get_immutable_record()
+                        .expect("the overflow read filled the reusable record")
+                        .get_payload()
                 }
-                self.get_immutable_record()
-                    .expect("the overflow read filled the reusable record")
-                    .get_payload()
-            } else {
-                payload
+                _ => payload,
             };
 
             let (cmp, found) = compare_cell_with_key(
@@ -2981,6 +2995,62 @@ impl BTreeCursor {
             };
             Ok((cmp, found))
         }
+    }
+
+    fn local_payload_orders_cell(
+        &self,
+        local_payload: &[u8],
+        key_values: &[ValueRef<'_>],
+        record_comparer: &RecordCompare,
+    ) -> Result<bool> {
+        let index_info = self
+            .index_info
+            .as_ref()
+            .expect("an index seek has index_info");
+        let compared_columns = key_values.len().min(index_info.key_info.len());
+        let local_columns = Self::leading_columns_in_local_payload(local_payload, compared_columns);
+        if local_columns == compared_columns {
+            return Ok(true);
+        }
+        if local_columns == 0 {
+            return Ok(false);
+        }
+        let leading_columns = record_comparer.compare_payload(
+            local_payload,
+            &key_values[..local_columns],
+            index_info,
+            Ordering::Equal,
+        )?;
+        Ok(leading_columns != Ordering::Equal)
+    }
+
+    fn leading_columns_in_local_payload(local_payload: &[u8], wanted_columns: usize) -> usize {
+        let Ok((header_size, mut header_pos)) = read_varint(local_payload) else {
+            return 0;
+        };
+        let header_end = match usize::try_from(header_size) {
+            Ok(header_end) if header_end <= local_payload.len() => header_end,
+            _ => return 0,
+        };
+        let mut values_end = header_end;
+        for column in 0..wanted_columns {
+            if header_pos >= header_end {
+                break;
+            }
+            let Ok((serial_type, varint_len)) = read_varint(&local_payload[header_pos..header_end])
+            else {
+                return column;
+            };
+            header_pos += varint_len;
+            let Ok(value_len) = crate::types::get_serial_type_size(serial_type) else {
+                return column;
+            };
+            values_end = match values_end.checked_add(value_len) {
+                Some(values_end) if values_end <= local_payload.len() => values_end,
+                _ => return column,
+            };
+        }
+        wanted_columns
     }
 
     #[cfg_attr(debug_assertions, instrument(skip_all, level = Level::DEBUG))]
@@ -12743,6 +12813,310 @@ mod tests {
             .unwrap();
 
         pager
+    }
+
+    #[test]
+    fn index_seek_on_leading_columns_reads_no_overflow_page() {
+        use crate::storage::pager::CreateBTreeFlags;
+
+        const ROWS: i64 = 40;
+        const BLOB_BYTES: usize = 64 * 1024;
+
+        let (pager, _, _db, conn) = empty_btree();
+        let index_root_page = pager
+            .io
+            .block(|| pager.btree_create(&CreateBTreeFlags::new_index()))
+            .unwrap() as i64;
+        let index_def = Index {
+            name: "testindex".to_string(),
+            where_clause: None,
+            columns: IndexColumn::new_many(vec!["chunk_no", "bytes"]),
+            table_name: "test".to_string(),
+            root_page: index_root_page,
+            unique: false,
+            ephemeral: false,
+            has_rowid: false,
+            index_method: None,
+            on_conflict: None,
+        };
+        let mut cursor =
+            BTreeCursor::new_index(pager.clone(), index_root_page, &index_def, 2).unwrap();
+        pager.begin_read_tx().unwrap();
+        pager
+            .io
+            .block(|| pager.begin_write_tx(WalAutoActions::all_enabled()))
+            .unwrap();
+        for chunk_no in 0..ROWS {
+            let regs = vec![
+                Register::Value(Value::from_i64(chunk_no)),
+                Register::Value(Value::Blob(crate::alloc::vec![chunk_no as u8; BLOB_BYTES])),
+            ];
+            let value = ImmutableRecord::from_registers(&regs, regs.len()).unwrap();
+            let seek_result = run_until_done(
+                || {
+                    cursor.seek(
+                        SeekKey::IndexKey(value.as_record_ref()),
+                        SeekOp::GE { eq_only: true },
+                    )
+                },
+                pager.deref(),
+            )
+            .unwrap();
+            if let SeekResult::TryAdvance = seek_result {
+                run_until_done(|| cursor.next(), pager.deref()).unwrap();
+            }
+            run_until_done(
+                || cursor.insert(&BTreeKey::new_index_key(value.as_record_ref())),
+                pager.deref(),
+            )
+            .unwrap();
+        }
+        pager
+            .io
+            .block(|| pager.commit_tx(&conn, conn.get_sync_mode(), true))
+            .unwrap();
+        drop(cursor);
+
+        pager.begin_read_tx().unwrap();
+        let database_pages = pager
+            .io
+            .block(|| pager.with_header(|header| header.database_size))
+            .unwrap()
+            .get() as usize;
+        let overflow_pages_per_row = BLOB_BYTES / pager.usable_space();
+        let wanted = ROWS / 2;
+        let leading_column_key = vec![Register::Value(Value::from_i64(wanted))];
+        let key_with_empty_blob = vec![
+            Register::Value(Value::from_i64(wanted)),
+            Register::Value(Value::Blob(crate::alloc::vec![])),
+        ];
+        for (key_regs, most_pages_read) in [
+            (leading_column_key, overflow_pages_per_row),
+            (key_with_empty_blob, 2 * overflow_pages_per_row),
+        ] {
+            pager.clear_page_cache(false);
+            let mut cursor =
+                BTreeCursor::new_index(pager.clone(), index_root_page, &index_def, 2).unwrap();
+            let key = ImmutableRecord::from_registers(&key_regs, key_regs.len()).unwrap();
+            let seek_result = run_until_done(
+                || {
+                    cursor.seek(
+                        SeekKey::IndexKey(key.as_record_ref()),
+                        SeekOp::GE { eq_only: false },
+                    )
+                },
+                pager.deref(),
+            )
+            .unwrap();
+            if let SeekResult::TryAdvance = seek_result {
+                run_until_done(|| cursor.next(), pager.deref()).unwrap();
+            }
+            let pages_read = (1..=database_pages)
+                .filter(|page| pager.cache_get(*page).unwrap().is_some())
+                .count();
+            assert!(
+                pages_read < most_pages_read,
+                "a seek with {} key columns read {pages_read} pages; one overflow chain has {overflow_pages_per_row}",
+                key_regs.len()
+            );
+
+            let record = loop {
+                match cursor.record().unwrap() {
+                    IOResult::Done(record) => break record,
+                    IOResult::IO(io) => io.wait(&*pager.io).unwrap(),
+                }
+            };
+            let record = record.expect("the seek stops at a row");
+            let values = record.get_values().unwrap();
+            assert_eq!(values[0], ValueRef::Numeric(Numeric::Integer(wanted)));
+            let ValueRef::Blob(blob) = values[1] else {
+                panic!("the second column is a blob");
+            };
+            assert_eq!(blob, vec![wanted as u8; BLOB_BYTES].as_slice());
+        }
+        pager.end_read_tx();
+    }
+
+    #[test]
+    fn index_seek_over_cells_with_overflow_matches_sorted_rows() {
+        use crate::storage::pager::CreateBTreeFlags;
+
+        type Row = (i64, String, Vec<u8>);
+
+        fn leading_columns(row: &Row, columns: usize) -> Row {
+            (
+                row.0,
+                if columns > 1 {
+                    row.1.clone()
+                } else {
+                    String::new()
+                },
+                if columns > 2 { row.2.clone() } else { vec![] },
+            )
+        }
+
+        fn registers(row: &Row, columns: usize) -> Vec<Register> {
+            let mut regs = vec![Register::Value(Value::from_i64(row.0))];
+            if columns > 1 {
+                regs.push(Register::Value(Value::build_text(row.1.clone())));
+            }
+            if columns > 2 {
+                regs.push(Register::Value(Value::Blob(row.2.clone())));
+            }
+            regs
+        }
+
+        let (mut rng, seed) = rng_from_time_or_env();
+        tracing::info!("seed: {seed}");
+        let text_lengths = [0usize, 7, 300, 470, 500, 985, 1010, 1600];
+        let blob_lengths = [0usize, 3, 450, 1000, 5000];
+        let mut rows = std::collections::BTreeSet::<Row>::new();
+        while rows.len() < 300 {
+            let text_len = text_lengths[rng.next_u64() as usize % text_lengths.len()];
+            let mut text = "t".repeat(text_len);
+            text.push((b'a' + (rng.next_u64() % 3) as u8) as char);
+            let blob_len = blob_lengths[rng.next_u64() as usize % blob_lengths.len()];
+            let mut blob = vec![7u8; blob_len];
+            blob.push((rng.next_u64() % 3) as u8);
+            rows.insert(((rng.next_u64() % 12) as i64, text, blob));
+        }
+        let rows: Vec<Row> = rows.into_iter().collect();
+
+        let (pager, _, _db, conn) = empty_btree();
+        let index_root_page = pager
+            .io
+            .block(|| pager.btree_create(&CreateBTreeFlags::new_index()))
+            .unwrap() as i64;
+        let index_def = Index {
+            name: "testindex".to_string(),
+            where_clause: None,
+            columns: IndexColumn::new_many(vec!["number", "text", "bytes"]),
+            table_name: "test".to_string(),
+            root_page: index_root_page,
+            unique: false,
+            ephemeral: false,
+            has_rowid: false,
+            index_method: None,
+            on_conflict: None,
+        };
+        let mut cursor =
+            BTreeCursor::new_index(pager.clone(), index_root_page, &index_def, 3).unwrap();
+        pager.begin_read_tx().unwrap();
+        pager
+            .io
+            .block(|| pager.begin_write_tx(WalAutoActions::all_enabled()))
+            .unwrap();
+        let mut insert_order: Vec<usize> = (0..rows.len()).collect();
+        for i in (1..insert_order.len()).rev() {
+            insert_order.swap(i, rng.next_u64() as usize % (i + 1));
+        }
+        for row_idx in insert_order {
+            let regs = registers(&rows[row_idx], 3);
+            let value = ImmutableRecord::from_registers(&regs, regs.len()).unwrap();
+            let seek_result = run_until_done(
+                || {
+                    cursor.seek(
+                        SeekKey::IndexKey(value.as_record_ref()),
+                        SeekOp::GE { eq_only: true },
+                    )
+                },
+                pager.deref(),
+            )
+            .unwrap();
+            if let SeekResult::TryAdvance = seek_result {
+                run_until_done(|| cursor.next(), pager.deref()).unwrap();
+            }
+            run_until_done(
+                || cursor.insert(&BTreeKey::new_index_key(value.as_record_ref())),
+                pager.deref(),
+            )
+            .unwrap();
+        }
+        pager
+            .io
+            .block(|| pager.commit_tx(&conn, conn.get_sync_mode(), true))
+            .unwrap();
+        drop(cursor);
+
+        pager.begin_read_tx().unwrap();
+        let mut cursor =
+            BTreeCursor::new_index(pager.clone(), index_root_page, &index_def, 3).unwrap();
+        for _ in 0..3000 {
+            let mut key = rows[rng.next_u64() as usize % rows.len()].clone();
+            match rng.next_u64() % 4 {
+                0 => key.0 += 1,
+                1 => key.1.push('b'),
+                2 => key.2.push(1),
+                _ => {}
+            }
+            let columns = 1 + rng.next_u64() as usize % 3;
+            let key = leading_columns(&key, columns);
+            let op = match rng.next_u64() % 4 {
+                0 => SeekOp::GE { eq_only: false },
+                1 => SeekOp::GT,
+                2 => SeekOp::LE { eq_only: false },
+                _ => SeekOp::LT,
+            };
+            let expected = match op {
+                SeekOp::GE { .. } => rows.iter().find(|row| leading_columns(row, columns) >= key),
+                SeekOp::GT => rows.iter().find(|row| leading_columns(row, columns) > key),
+                SeekOp::LE { .. } => rows
+                    .iter()
+                    .rev()
+                    .find(|row| leading_columns(row, columns) <= key),
+                SeekOp::LT => rows
+                    .iter()
+                    .rev()
+                    .find(|row| leading_columns(row, columns) < key),
+            };
+
+            let regs = registers(&key, columns);
+            let record = ImmutableRecord::from_registers(&regs, regs.len()).unwrap();
+            let seek_result = run_until_done(
+                || cursor.seek(SeekKey::IndexKey(record.as_record_ref()), op),
+                pager.deref(),
+            )
+            .unwrap();
+            if let SeekResult::TryAdvance = seek_result {
+                match op.iteration_direction() {
+                    IterationDirection::Forwards => {
+                        run_until_done(|| cursor.next(), pager.deref()).unwrap()
+                    }
+                    IterationDirection::Backwards => {
+                        run_until_done(|| cursor.prev(), pager.deref()).unwrap()
+                    }
+                }
+            }
+            let found = if matches!(seek_result, SeekResult::NotFound) || !cursor.has_record() {
+                None
+            } else {
+                let record = loop {
+                    match cursor.record().unwrap() {
+                        IOResult::Done(record) => break record,
+                        IOResult::IO(io) => io.wait(&*pager.io).unwrap(),
+                    }
+                };
+                let values = record
+                    .expect("the cursor has a record")
+                    .get_values()
+                    .unwrap();
+                let (
+                    ValueRef::Numeric(Numeric::Integer(number)),
+                    ValueRef::Text(text),
+                    ValueRef::Blob(bytes),
+                ) = (&values[0], &values[1], &values[2])
+                else {
+                    panic!("unexpected row {values:?}, seed: {seed}");
+                };
+                Some((*number, text.as_str().to_string(), bytes.to_vec()))
+            };
+            assert_eq!(
+                found.as_ref(),
+                expected,
+                "seek {op:?} with {columns} key columns, seed: {seed}"
+            );
+        }
+        pager.end_read_tx();
     }
 
     #[test]
