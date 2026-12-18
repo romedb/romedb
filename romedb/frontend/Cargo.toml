@@ -25,3 +25,8 @@ h3o = { version = "=0.9.4", default-features = false }
 usearch = { version = "=2.26.2", default-features = false }
 sha2 = "=0.10.9"
 half = "=2.5.0"
+
+# Windows built with LLVM MinGW (x86_64-pc-windows-gnullvm): rquickjs ships bindings for
+# the gnu and msvc targets only, so they are generated at build time for this one.
+[target.'cfg(all(windows, target_env = "gnu", target_abi = "llvm"))'.dependencies]
+rquickjs = { version = "=0.13.0", default-features = false, features = ["std", "bindgen"] }

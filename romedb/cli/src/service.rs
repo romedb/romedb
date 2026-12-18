@@ -93,10 +93,7 @@ pub fn run(args: Vec<String>) -> Result<ExitCode, Box<dyn std::error::Error>> {
         std::env::current_dir()?.join(token_file)
     };
     runtime()?.block_on(async {
-        let mut interrupt =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-        let mut terminate =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        let stop = stop_request()?;
         let listener =
             tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port.unwrap_or(4321)))
                 .await?;
@@ -112,10 +109,7 @@ pub fn run(args: Vec<String>) -> Result<ExitCode, Box<dyn std::error::Error>> {
             token_file.display()
         );
         std::io::stdout().flush()?;
-        serve(listener, database, token, async move {
-            tokio::select! { _ = interrupt.recv() => {}, _ = terminate.recv() => {} }
-        })
-        .await?;
+        serve(listener, database, token, stop).await?;
         Ok::<_, Box<dyn std::error::Error>>(ExitCode::SUCCESS)
     })
 }
@@ -140,10 +134,7 @@ fn run_directory(
         None => directory.join("romedb.token"),
     };
     runtime()?.block_on(async {
-        let mut interrupt =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-        let mut terminate =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        let stop = stop_request()?;
         let listener =
             tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port.unwrap_or(4321)))
                 .await?;
@@ -155,11 +146,38 @@ fn run_directory(
             token_file.display()
         );
         std::io::stdout().flush()?;
-        serve_directory(listener, service, token, async move {
-            tokio::select! { _ = interrupt.recv() => {}, _ = terminate.recv() => {} }
-        })
-        .await?;
+        serve_directory(listener, service, token, stop).await?;
         Ok::<_, Box<dyn std::error::Error>>(ExitCode::SUCCESS)
+    })
+}
+
+/// Completes when the operating system asks the service to stop. The request is
+/// registered here, before the service starts, so that none is lost.
+#[cfg(unix)]
+fn stop_request() -> std::io::Result<impl std::future::Future<Output = ()>> {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! { _ = interrupt.recv() => {}, _ = terminate.recv() => {} }
+    })
+}
+
+/// Windows: Ctrl-C, Ctrl-Break, a closed console window, and the end of the session.
+#[cfg(windows)]
+fn stop_request() -> std::io::Result<impl std::future::Future<Output = ()>> {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
+    let mut interrupt = ctrl_c()?;
+    let mut pause = ctrl_break()?;
+    let mut close = ctrl_close()?;
+    let mut shutdown = ctrl_shutdown()?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {},
+            _ = pause.recv() => {},
+            _ = close.recv() => {},
+            _ = shutdown.recv() => {},
+        }
     })
 }
 

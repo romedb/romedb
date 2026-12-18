@@ -2,7 +2,6 @@ mod cloud;
 mod input;
 #[cfg(target_os = "linux")]
 mod migration;
-#[cfg(unix)]
 mod service;
 #[cfg(unix)]
 mod signals;
@@ -65,7 +64,6 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
         Some("restore-migration") => return migration::restore(std::env::args().skip(2).collect()),
         _ => {}
     }
-    #[cfg(unix)]
     if std::env::args().nth(1).as_deref() == Some("serve") {
         return service::run(std::env::args().skip(2).collect());
     }
@@ -169,7 +167,6 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 writeln!(io::stdout().lock(), "Usage: romedb-cli [--interactive | --script | --line] [--max-input-bytes N] [--history PATH] [DATABASE]\n       romedb-cli --version\n       romedb-cli --migrate DIRECTORY [DATABASE]\n       romedb-cli (--import COLLECTION | --export COLLECTION) [--ndjson] [DATABASE]\n       romedb-cli --check-collection COLLECTION [--max-documents N] [--max-encoded-bytes N] DATABASE\nSQLite adoption: romedb-cli sqlite check SOURCE | sqlite import SOURCE DESTINATION\nTerminal input opens an interactive prompt; piped input runs a script.\n--script reads through EOF and stops on the first error.\n--interactive accepts multiline statements and .help, .clear, .quit.\nUnix terminals support line editing and in-memory history; --history PATH saves history.\nCtrl-C clears pending input at the prompt or requests cancellation of running engine work.\n--line retains one-statement-per-line execution and continues after errors.\n--write-buffer-limits ROWS BYTES caps each frontend collection-write buffer for SQL input and migrations.\nInput buffers default to 16 MiB; --max-input-bytes changes this byte limit.\n.select-limit ROWS BYTES SELECT ... and .profile-limit ROWS BYTES SELECT ... bound returned results.\n.timeout MILLISECONDS SQL requests cooperative cancellation at its deadline.\n.write-limit ROWS BYTES SQL checks write results atomically; these are not process memory caps.")?;
-                #[cfg(unix)]
                 writeln!(io::stdout().lock(), "Local service: romedb serve DATABASE [--port PORT] [--token-file PATH] [--create]\nUse romedb serve --help for MVCC ownership and credential details.")?;
                 #[cfg(target_os = "linux")]
                 writeln!(io::stdout().lock(), "Offline migration: romedb migrate-to-mvcc SOURCE OUTPUT_DIRECTORY --backup BACKUP_DIRECTORY\nRecovery: romedb restore-migration BACKUP_DIRECTORY OUTPUT_DIRECTORY")?;

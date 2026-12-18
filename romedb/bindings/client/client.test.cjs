@@ -261,16 +261,20 @@ test('private journals survive a new client, preserve exact body, and reject ove
   const prepared = db.prepareWrite([{ sql: 'SELECT $x', params: { $x: new Record('posts', 'p1') } }]);
   const file = path.join(dir, 'request.json');
   await saveRequest(file, prepared);
-  assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+  // Windows has no file modes, and makes a symbolic link only with a privilege or in developer mode.
+  const windows = process.platform === 'win32';
+  if (!windows) assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
   assert.equal((await fs.readFile(file, 'utf8')).includes('test-secret'), false);
   assert.deepEqual(await loadRequest(file), prepared);
   await assert.rejects(saveRequest(file, prepared), { code: 'EEXIST' });
   const link = path.join(dir, 'link.json');
-  await fs.symlink(file, link);
-  await assert.rejects(loadRequest(link));
-  await fs.chmod(file, 0o644);
-  await assert.rejects(loadRequest(file), /private/);
-  await fs.chmod(file, 0o600);
+  const linked = await fs.symlink(file, link).then(() => true, error => { if (!windows) throw error; return false; });
+  if (linked && !windows) await assert.rejects(loadRequest(link));
+  if (!windows) {
+    await fs.chmod(file, 0o644);
+    await assert.rejects(loadRequest(file), /private/);
+    await fs.chmod(file, 0o600);
+  }
   const newer = await connect({ url: 'http://localhost:4321', token: 'different-token', fetch: async (_url, options) => {
     if (options.method === 'GET') return json(details(2));
     assert.equal(options.body, prepared.body);

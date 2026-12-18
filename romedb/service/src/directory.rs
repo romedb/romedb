@@ -1,17 +1,13 @@
 use crate::{
     files::{self, FileResult, FileStore, Totals},
-    DatabaseService, Error, Result,
+    private, DatabaseService, Error, Result,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
-    fs::{DirBuilder, File, OpenOptions},
+    fs::File,
     io::{ErrorKind, Read, Write},
-    os::unix::{
-        fs::{DirBuilderExt, OpenOptionsExt},
-        io::AsRawFd,
-    },
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::SystemTime,
@@ -85,7 +81,7 @@ impl DirectoryService {
             ));
         }
         if create {
-            match DirBuilder::new().mode(0o700).create(root) {
+            match private::create_folder(root, false) {
                 Ok(()) => {}
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error.into()),
@@ -290,7 +286,7 @@ impl DirectoryService {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        File::open(&self.root)?.sync_all()?;
+        private::sync_folder(&self.root)?;
         state.manifest.databases.remove(position);
         write_manifest(&self.root, &state.manifest)
     }
@@ -464,15 +460,8 @@ fn not_found() -> Error {
 }
 
 fn lock_directory(root: &Path) -> Result<File> {
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(root.join(LOCK))?;
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    let lock = private::open_or_create(&root.join(LOCK))?;
+    if !private::lock_exclusive(&lock) {
         return Err(Error::new(
             "RDB_BUSY",
             "another romedb serve owns this directory",
@@ -482,11 +471,7 @@ fn lock_directory(root: &Path) -> Result<File> {
 }
 
 fn read_manifest(root: &Path) -> Result<Option<Manifest>> {
-    let mut file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(root.join(MANIFEST))
-    {
+    let mut file = match private::open_read(&root.join(MANIFEST)) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
@@ -518,18 +503,12 @@ fn read_manifest(root: &Path) -> Result<Option<Manifest>> {
 
 fn write_manifest(root: &Path, manifest: &Manifest) -> Result<()> {
     let staged = root.join(format!("{MANIFEST}.tmp"));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&staged)?;
+    let mut file = private::create_truncated(&staged)?;
     file.write_all(&serde_json::to_vec_pretty(manifest)?)?;
     file.write_all(b"\n")?;
     file.sync_all()?;
     std::fs::rename(&staged, root.join(MANIFEST))?;
-    File::open(root)?.sync_all()?;
+    private::sync_folder(root)?;
     Ok(())
 }
 

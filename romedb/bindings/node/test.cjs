@@ -950,7 +950,8 @@ test('AbortSignal transfers preserve atomic imports and return complete exports 
         const exporting = new AbortController();
         const output = db.exportDocuments('docs',format,{signal:exporting.signal});
         const rejected = assert.rejects(output,e=>e.code==='RDB_CANCELLED' && e.transaction.after==='active');
-        timer = setTimeout(()=>exporting.abort(),1);
+        // A Windows timer fires after about 15 ms, when this export has ended: abort on the next turn of the loop there.
+        if (process.platform === 'win32') setImmediate(()=>exporting.abort()); else timer = setTimeout(()=>exporting.abort(),1);
         await rejected;
         assert.equal(getEventListeners(exporting.signal,'abort').length,0);
         const complete = await db.exportDocuments('docs',format,{signal:fresh.signal});

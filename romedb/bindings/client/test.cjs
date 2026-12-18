@@ -18,7 +18,8 @@ fs.mkdirSync(path.dirname(installed), { recursive: true });
 if (supplied) {
   fs.mkdirSync(installed);
   execFileSync('tar', ['-xzf', supplied, '-C', installed, '--strip-components=1']);
-} else fs.symlinkSync(__dirname, installed);
+// A junction is the folder link that Windows makes without a privilege; other systems ignore the type.
+} else fs.symlinkSync(__dirname, installed, 'junction');
 fs.writeFileSync(path.join(consumer, 'package.json'), JSON.stringify({ name: 'consumer', private: true }));
 const runInConsumer = (name, source) => {
   fs.writeFileSync(path.join(consumer, name), source);
@@ -30,7 +31,8 @@ const fetch = async () => Response.json(details);
 `;
 
 test('the package holds the client and no native code', () => {
-  const [report] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: __dirname, encoding: 'utf8' }));
+  // On Windows npm is a command file, which only a shell starts.
+  const [report] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: __dirname, encoding: 'utf8', shell: process.platform === 'win32' }));
   assert.deepEqual(report.files.map(file => file.path).sort(), PACKAGE_FILES);
   assert.ok(report.size < 64 * 1024, `the package is ${report.size} bytes`);
 });

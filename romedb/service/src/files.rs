@@ -2,15 +2,14 @@
 //! managed files. The bytes of a file are in a folder beside the database. The record
 //! of a file is its row in the collection `romedb_files`. Upload sessions are kept in
 //! memory and end with the process.
-use crate::{DatabaseService, Error};
+use crate::{private, DatabaseService, Error};
 use romedb::{Document, Key, Parameters, Value};
 use serde_json::{json, Map, Value as Json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    fs::{self, DirBuilder, File, OpenOptions},
+    fs::{self, File},
     io::{self, ErrorKind, Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
@@ -1725,9 +1724,7 @@ pub fn signing_key() -> io::Result<[u8; 32]> {
 }
 
 fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
-    let mut bytes = [0u8; N];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(bytes)
+    private::random_bytes()
 }
 
 fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
@@ -1822,16 +1819,11 @@ impl Crc64Nvme {
 }
 
 fn private_folder(path: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(path)
+    private::create_folder(path, true)
 }
 
 fn private_file(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
+    private::create_new(path, false)
 }
 
 fn remove_folder(path: &Path) -> io::Result<()> {
@@ -2193,16 +2185,21 @@ mod tests {
         put_part(&files, upload_id, 1, b"hello").unwrap();
         let status = files.upload_status(&database, upload_id, BASE).unwrap();
         assert_eq!(status["uploadedParts"], json!([1]));
-        use std::os::unix::fs::PermissionsExt;
-        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&files.root), 0o700);
-        assert_eq!(mode(&files.parts_folder(upload_id)), 0o700);
-        assert_eq!(mode(&files.parts_folder(upload_id).join("1")), 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&files.root), 0o700);
+            assert_eq!(mode(&files.parts_folder(upload_id)), 0o700);
+        }
+        let private_file =
+            |path: &Path| private::is_private_file(&private::open_read(path).unwrap()).unwrap();
+        assert!(private_file(&files.parts_folder(upload_id).join("1")));
         let file = files
             .complete_upload(&database, upload_id, &json!({}))
             .unwrap()["file"]
             .take();
-        assert_eq!(mode(&files.object(file["id"].as_str().unwrap())), 0o600);
+        assert!(private_file(&files.object(file["id"].as_str().unwrap())));
         assert_eq!(file["size"], 5);
         assert_eq!(file["generation"], hex(&Sha256::digest(b"hello")[..16]));
     }

@@ -1,4 +1,6 @@
 //! Approved checkpoint WAL-barrier ownership, failure and retry regressions.
+// These tests open the engine through `UnixIO`.
+#![cfg(unix)]
 use romedb::{Database, Parameters, Value};
 use std::sync::{
     atomic::{AtomicU8, Ordering},

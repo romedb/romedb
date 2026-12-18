@@ -2,7 +2,7 @@
 use romedb::{Database, Parameters, Value};
 use rusqlite::{backup::Backup, backup::StepResult, Connection, OpenFlags};
 use serde_json::json;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -104,11 +104,18 @@ pub fn run(args: Vec<String>) -> Result<ExitCode> {
             // Both engines have closed. The successful TRUNCATE checkpoint and SQLite
             // verification below ensure publication needs no staging WAL sidecar.
             require_unused(target)?;
-            File::open(&snapshot)?.sync_all()?;
+            // Windows flushes only through a handle that may write.
+            fs::OpenOptions::new()
+                .read(true)
+                .write(cfg!(windows))
+                .open(&snapshot)?
+                .sync_all()?;
             fs::hard_link(&snapshot, target)?; // Atomic, refuses replacement (including symlinks).
                                                // After link succeeds the file is complete. A directory-sync failure is
                                                // an ambiguous publication, so retain it and identify it in the error.
-            File::open(target.parent().unwrap())?.sync_all().map_err(|error| {
+                                               // Windows cannot open a directory as a file, and has no flush of one.
+            #[cfg(unix)]
+            fs::File::open(target.parent().unwrap())?.sync_all().map_err(|error| {
                 format!("complete destination exists at {}; directory sync failed: {error}; inspect before retrying", target.display())
             })?;
             report["destination"] = json!(target);

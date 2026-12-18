@@ -1,4 +1,6 @@
 //! Public frontend qualification for the Turso 0.8.1 integration.
+// These tests open the engine through `UnixIO`.
+#![cfg(unix)]
 use romedb::{Connection, Database, Parameters, QueryResult, Value};
 
 fn q(c: &Connection, sql: &str) -> QueryResult {

@@ -1,7 +1,7 @@
 use crate::{
     directory::{valid_id, DirectoryService},
     files::{self, Content, FileError, FileResult, FileStore, Refusal},
-    DatabaseService, Error, FileDownload, Result,
+    private, DatabaseService, Error, FileDownload, Result,
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Either, Full};
@@ -16,10 +16,9 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use sha2::{Digest, Sha256};
 use std::{
     convert::Infallible,
-    fs::{File, OpenOptions},
+    fs::File,
     future::Future,
     io::{Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     pin::Pin,
     sync::Arc,
@@ -43,26 +42,23 @@ const PART_UPLOAD_SECONDS: u64 = 900;
 
 type Body = Either<Full<Bytes>, FileBody>;
 
+#[cfg(unix)]
+const PRIVATE_TOKEN_FILE: &str =
+    "token file must be an owned regular file with mode 0600 and one link";
+#[cfg(windows)]
+const PRIVATE_TOKEN_FILE: &str =
+    "token file must be a regular file with one name that only its owner, the system and administrators may use";
+
 pub struct Token {
     hash: [u8; 32],
 }
 
 impl Token {
     pub fn load_or_create(path: &Path) -> Result<Self> {
-        let opened = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path);
-        let mut file = match opened {
+        let mut file = match private::open_read(path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let mut file = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .custom_flags(libc::O_NOFOLLOW)
-                    .open(path)?;
+                let mut file = private::create_new(path, true)?;
                 let token = format!(
                     "{}{}",
                     uuid::Uuid::new_v4().simple(),
@@ -72,7 +68,7 @@ impl Token {
                 file.write_all(b"\n")?;
                 file.sync_all()?;
                 if let Some(parent) = path.parent() {
-                    File::open(parent)?.sync_all()?;
+                    private::sync_folder(parent)?;
                 }
                 return Ok(Self {
                     hash: Sha256::digest(token.as_bytes()).into(),
@@ -85,17 +81,8 @@ impl Token {
                 ))
             }
         };
-        let metadata = file.metadata()?;
-        if !metadata.is_file()
-            || metadata.nlink() != 1
-            || metadata.uid() != unsafe { libc::geteuid() }
-            || metadata.mode() & 0o777 != 0o600
-            || metadata.len() > 256
-        {
-            return Err(Error::new(
-                "RDB_AUTH",
-                "token file must be an owned regular file with mode 0600 and one link",
-            ));
+        if !private::is_private_file(&file)? || file.metadata()?.len() > 256 {
+            return Err(Error::new("RDB_AUTH", PRIVATE_TOKEN_FILE));
         }
         let mut contents = String::new();
         Read::by_ref(&mut file)

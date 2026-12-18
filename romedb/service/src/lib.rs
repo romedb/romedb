@@ -1,10 +1,8 @@
 mod admission;
-#[cfg(unix)]
 pub mod directory;
-#[cfg(unix)]
 pub mod files;
-#[cfg(unix)]
 pub mod http;
+mod private;
 #[cfg(all(test, unix))]
 mod recovery;
 mod request;
@@ -17,7 +15,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fmt,
-    fs::OpenOptions,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -125,27 +122,18 @@ impl DatabaseService {
                 Err(error) => return Err(error.into()),
             }
         }
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        options.open(path)?.sync_all()?;
+        private::create_new(path, false)?.sync_all()?;
         let database = Database::create_mvcc(
             path.to_str()
                 .ok_or_else(|| Error::new("RDB_VALIDATION", "database path must be UTF-8"))?,
         )?;
         let service = Self::initialize(database, database_id, path)?;
-        #[cfg(unix)]
-        std::fs::File::open(path.parent().ok_or_else(|| {
+        private::sync_folder(path.parent().ok_or_else(|| {
             Error::new(
                 "RDB_VALIDATION",
                 "database path requires a parent directory",
             )
-        })?)?
-        .sync_all()?;
+        })?)?;
         Ok(service)
     }
 
@@ -182,7 +170,7 @@ impl DatabaseService {
         #[cfg(unix)]
         let one_link = std::os::unix::fs::MetadataExt::nlink(&metadata) == 1;
         #[cfg(not(unix))]
-        let one_link = true;
+        let one_link = !metadata.is_file() || private::has_one_name(path)?;
         if !metadata.is_file() || !one_link {
             return Err(Error::new(
                 "RDB_VALIDATION",
@@ -347,7 +335,6 @@ impl DatabaseService {
 
     /// Runs statements the service wrote itself as one more write request of the
     /// database, with host access. Returns the result of each statement.
-    #[cfg(unix)]
     pub(crate) fn host_query(&self, statements: &[Value]) -> Result<Vec<Value>> {
         let mut outcome = Err(Error::new("RDB_BUSY", "host request did not run"));
         for _ in 0..HOST_QUERY_ATTEMPTS {
@@ -388,7 +375,6 @@ impl DatabaseService {
     }
 
     /// Reads for the service itself at one point in time, like a customer read.
-    #[cfg(unix)]
     pub(crate) fn host_read<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let started = deadline();
         self.check_fence()?;
@@ -773,7 +759,6 @@ impl Drop for Scope {
 }
 
 const SHUTDOWN_CHECKPOINT_WAIT: Duration = Duration::from_secs(30);
-#[cfg(unix)]
 const HOST_QUERY_ATTEMPTS: usize = 4;
 
 fn deadline() -> Instant {
@@ -920,6 +905,7 @@ mod tests {
             .unwrap_or(0)
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_clean_stop_checkpoints_the_log_into_the_database_file() {
         let directory = tempfile::tempdir().unwrap();

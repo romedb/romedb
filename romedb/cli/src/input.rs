@@ -139,6 +139,12 @@ fn validate_history_path(history: &Path, database: &Path) -> Result<()> {
             use std::os::unix::fs::MetadataExt;
             same |= history.dev() == database.dev() && history.ino() == database.ino();
         }
+        // A hard link is another name of the same file. Windows names a file by its volume
+        // and file index, which `same_file` reads through open handles.
+        #[cfg(windows)]
+        if history.exists() && candidate.exists() {
+            same |= same_file::is_same_file(history, &candidate).unwrap_or(false);
+        }
         if same {
             return Err("history path must differ from the database and its sidecars".into());
         }
