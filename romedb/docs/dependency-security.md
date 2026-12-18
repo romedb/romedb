@@ -32,6 +32,10 @@ workspace packages, which move to 0.2.34:
 | `zmij` | none | 1.0.23 | New dependency of `serde_json`, by the same author; it formats floats in place of `ryu` there. |
 | `crunchy` | 0.2.3 | 0.2.4 | 0.2.3 does not build for Windows on Linux (romedb/romedb#119). |
 
+At release time, the same scan of build commit `ca3e24e4` against the advisory
+database, then at `d1dd20eee77ca1ca60ed63d7bc9c0d1db691e284` (1,662 advisories),
+found the same accepted finding and no other.
+
 ## Dependency security review for 0.2.33
 Reviewed 2026-11-29 for the Linux x64 0.2.33 candidate. The exact lockfile scan
 covers 361 package/version identities against the RustSec advisory database at
