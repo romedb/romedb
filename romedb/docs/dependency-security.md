@@ -1,4 +1,38 @@
-# Dependency security review for 0.2.33
+# Dependency security review for 0.2.34
+Reviewed 2026-12-18 for the Linux x64 0.2.34 candidate. The exact lockfile scan
+covers 362 package/version identities against the RustSec advisory database at
+`79da0be5562ad9d0ef2455b2ec0144c376375db4` (1,659 advisories) using the pinned
+`cargo-audit 0.22.2` binary. It found no vulnerabilities and the same one
+informational finding as 0.2.33, RUSTSEC-2026-0543 (`chrono` is unmaintained),
+which stays accepted for the reasons in the 0.2.26 review below.
+
+The first scan of this candidate, with `serde_json` 1.0.140 as in 0.2.33, found
+three advisories that RustSec published on 2026-12-06: RUSTSEC-2026-0649,
+RUSTSEC-2026-0650 and RUSTSEC-2026-0659. The candidate moves `serde_json` to
+1.0.157, the first version with all three fixes.
+
+- RUSTSEC-2026-0649 (a `RawValue` read from a `Map` is not checked) and
+  RUSTSEC-2026-0650 (a crafted input makes the parser of `Value` use more stack
+  than its depth limit allows) both need the token of `RawValue`. `serde_json`
+  reads that token only when its `raw_value` feature is on. No shipping package
+  turns it on: `cargo tree` shows the features `default`, `float_roundtrip`,
+  `std` and `unbounded_depth` for the CLI, Node, C and Python packages.
+- RUSTSEC-2026-0659 needs JSON text read into a map whose key type is `bool`.
+  The shipping source has no such map.
+
+So 0.2.33 and earlier releases are not known to be exposed. The update is made
+so that the lockfile holds no version with a known advisory.
+
+Shipping packages that changed from 0.2.33, other than the nine RomeDB
+workspace packages, which move to 0.2.34:
+
+| Package | 0.2.33 | 0.2.34 | Why |
+|---|---|---|---|
+| `serde_json` | 1.0.140 | 1.0.157 | The three advisories above. |
+| `zmij` | none | 1.0.23 | New dependency of `serde_json`, by the same author; it formats floats in place of `ryu` there. |
+| `crunchy` | 0.2.3 | 0.2.4 | 0.2.3 does not build for Windows on Linux (romedb/romedb#119). |
+
+## Dependency security review for 0.2.33
 Reviewed 2026-11-29 for the Linux x64 0.2.33 candidate. The exact lockfile scan
 covers 361 package/version identities against the RustSec advisory database at
 `3eebb903ba6c43f60c57dc0e15fa61eef06231d1` (1,571 advisories) using the pinned

@@ -4,7 +4,7 @@ Generated from the pinned Cargo dependency inventory and checksummed source arch
 
 This is a partial notice collection. It supplements LICENSE.md and THIRD_PARTY_NOTICES.md. Inline attributions, unconventional filenames and other bundled components require further review before a complete distribution-notice claim.
 
-Target: `x86_64-unknown-linux-gnu`. Cargo.lock SHA-256: `7d3b53af071760fc71e897d386fa99c44b0e7f960bf141dfa7c65526a48c8bed`.
+Target: `x86_64-unknown-linux-gnu`. Cargo.lock SHA-256: `b8777976a8260bc1964a7a987fa09feb1459fa3cda3369b32ad28de07a085aad`.
 
 ## Packages without collected archive or supplemental texts
 
@@ -172,7 +172,7 @@ Target: `x86_64-unknown-linux-gnu`. Cargo.lock SHA-256: `7d3b53af071760fc71e897d
 - `LICENSE-APACHE`: [source text a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2](#text-a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2)
 - `LICENSE-MIT`: [source text 5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab](#text-5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab)
 
-### crunchy 0.2.3
+### crunchy 0.2.4
 - `LICENSE`: [source text 3eab77734a181b2a2e8418af9004f960f715f04aac4d76a26cf774f63a7b13d1](#text-3eab77734a181b2a2e8418af9004f960f715f04aac4d76a26cf774f63a7b13d1)
 
 ### crypto-common 0.1.6
@@ -699,13 +699,13 @@ Target: `x86_64-unknown-linux-gnu`. Cargo.lock SHA-256: `7d3b53af071760fc71e897d
 - `LICENSE-APACHE`: [source text a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2](#text-a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2)
 - `LICENSE-MIT`: [source text 42d3bf7e7d4d49d72c0555d14ed99c3ee7ce9ce3cbffbc38bbafe8c103f50969](#text-42d3bf7e7d4d49d72c0555d14ed99c3ee7ce9ce3cbffbc38bbafe8c103f50969)
 
-### romedb-node 0.2.33
+### romedb-node 0.2.34
 - Workspace `LICENSE.md`: [source text b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5](#text-b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5)
 
-### romedb 0.2.33
+### romedb 0.2.34
 - Workspace `LICENSE.md`: [source text b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5](#text-b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5)
 
-### romeql-parser 0.2.33
+### romeql-parser 0.2.34
 - Workspace `LICENSE.md`: [source text b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5](#text-b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5)
 
 ### rquickjs-core 0.13.0
@@ -772,7 +772,7 @@ Target: `x86_64-unknown-linux-gnu`. Cargo.lock SHA-256: `7d3b53af071760fc71e897d
 - `LICENSE-APACHE`: [source text 62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a](#text-62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a)
 - `LICENSE-MIT`: [source text 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3](#text-23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3)
 
-### serde_json 1.0.140
+### serde_json 1.0.157
 - `LICENSE-APACHE`: [source text 62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a](#text-62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a)
 - `LICENSE-MIT`: [source text 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3](#text-23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3)
 
@@ -1064,6 +1064,9 @@ Target: `x86_64-unknown-linux-gnu`. Cargo.lock SHA-256: `7d3b53af071760fc71e897d
 
 ### zerovec 0.11.6
 - `LICENSE`: [source text f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2](#text-f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2)
+
+### zmij 1.0.23
+- `LICENSE-MIT`: [source text 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3](#text-23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3)
 
 ### zstd-safe 8.2.0
 - `LICENSE`: [source text ce4868c8e4ebe47a7d4b3c93dbf6b802033e5ae2fa7638098173f80836daac60](#text-ce4868c8e4ebe47a7d4b3c93dbf6b802033e5ae2fa7638098173f80836daac60)

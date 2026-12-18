@@ -7,7 +7,7 @@
     "build"
   ],
   "scope": "Cargo dependency declarations; includes build tools, excludes dev dependencies; not proof of linked code or complete notices",
-  "lockfileSha256": "7d3b53af071760fc71e897d386fa99c44b0e7f960bf141dfa7c65526a48c8bed",
+  "lockfileSha256": "b8777976a8260bc1964a7a987fa09feb1459fa3cda3369b32ad28de07a085aad",
   "packages": [
     {
       "name": "aead",
@@ -241,7 +241,7 @@
     },
     {
       "name": "crunchy",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "licenseExpression": "MIT"
     },
     {
@@ -1046,22 +1046,22 @@
     },
     {
       "name": "romedb-cli",
-      "version": "0.2.33",
+      "version": "0.2.34",
       "licenseExpression": "MIT"
     },
     {
       "name": "romedb-service",
-      "version": "0.2.33",
+      "version": "0.2.34",
       "licenseExpression": "MIT"
     },
     {
       "name": "romedb",
-      "version": "0.2.33",
+      "version": "0.2.34",
       "licenseExpression": "MIT"
     },
     {
       "name": "romeql-parser",
-      "version": "0.2.33",
+      "version": "0.2.34",
       "licenseExpression": "MIT"
     },
     {
@@ -1181,7 +1181,7 @@
     },
     {
       "name": "serde_json",
-      "version": "1.0.140",
+      "version": "1.0.157",
       "licenseExpression": "MIT OR Apache-2.0"
     },
     {
@@ -1678,6 +1678,11 @@
       "name": "zerovec",
       "version": "0.11.6",
       "licenseExpression": "Unicode-3.0"
+    },
+    {
+      "name": "zmij",
+      "version": "1.0.23",
+      "licenseExpression": "MIT"
     },
     {
       "name": "zstd-safe",
