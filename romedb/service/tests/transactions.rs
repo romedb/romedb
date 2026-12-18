@@ -254,6 +254,7 @@ fn creating_a_database_refuses_engine_journals_and_dangling_sidecars() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn service_open_rejects_file_aliases_before_creating_another_journal() {
     let directory = tempfile::tempdir().unwrap();

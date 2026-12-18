@@ -1,4 +1,3 @@
-#![cfg(unix)]
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -27,6 +26,7 @@ fn start(path: &std::path::Path, port: u16, create: bool) -> (Server, String) {
     if create {
         command.arg("--create");
     }
+    stoppable(&mut command);
     let mut server = Server(command.spawn().unwrap());
     let mut stdout = BufReader::new(server.0.stdout.take().unwrap());
     let mut url = String::new();
@@ -44,12 +44,7 @@ fn start(path: &std::path::Path, port: u16, create: bool) -> (Server, String) {
 }
 
 fn stop(server: &mut Server) {
-    assert!(Command::new("kill")
-        .arg("-TERM")
-        .arg(server.0.id().to_string())
-        .status()
-        .unwrap()
-        .success());
+    request_stop(&server.0);
     let deadline = Instant::now() + Duration::from_secs(25);
     loop {
         if let Some(status) = server.0.try_wait().unwrap() {
@@ -59,6 +54,41 @@ fn stop(server: &mut Server) {
         assert!(Instant::now() < deadline, "service did not shut down");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[cfg(unix)]
+fn stoppable(_command: &mut Command) {}
+
+#[cfg(unix)]
+fn request_stop(server: &Child) {
+    assert!(Command::new("kill")
+        .arg("-TERM")
+        .arg(server.id().to_string())
+        .status()
+        .unwrap()
+        .success());
+}
+
+/// Windows sends Ctrl-Break to a process group, so the service gets a group of its own.
+#[cfg(windows)]
+fn stoppable(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+    command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+}
+
+#[cfg(windows)]
+fn request_stop(server: &Child) {
+    extern "system" {
+        fn GenerateConsoleCtrlEvent(event: u32, process_group: u32) -> i32;
+    }
+    const CTRL_BREAK_EVENT: u32 = 1;
+    assert_ne!(
+        unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, server.id()) },
+        0,
+        "{}",
+        std::io::Error::last_os_error()
+    );
 }
 
 #[test]
@@ -201,8 +231,12 @@ fn acknowledged_http_writes_and_receipts_survive_sigkill() {
     assert_eq!(reply["sequence"], 2);
     server.0.kill().unwrap();
     let killed = server.0.wait().unwrap();
-    use std::os::unix::process::ExitStatusExt;
-    assert_eq!(killed.signal(), Some(9));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(killed.signal(), Some(9));
+    }
+    assert!(!killed.success());
     drop(server);
     {
         let database = romedb::Database::open_mvcc(path.to_str().unwrap()).unwrap();
@@ -279,16 +313,15 @@ fn cli_serves_a_directory_with_one_token_and_refuses_a_second_directory_owner() 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
-    let mut server = Server(
-        Command::new(romedb)
-            .args(["serve", "--directory"])
-            .arg(&directory)
-            .args(["--create", "--max-open", "2", "--port", &port.to_string()])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
+    let mut command = Command::new(romedb);
+    command
+        .args(["serve", "--directory"])
+        .arg(&directory)
+        .args(["--create", "--max-open", "2", "--port", &port.to_string()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    stoppable(&mut command);
+    let mut server = Server(command.spawn().unwrap());
     let mut stdout = BufReader::new(server.0.stdout.take().unwrap());
     let mut url = String::new();
     stdout.read_line(&mut url).unwrap();

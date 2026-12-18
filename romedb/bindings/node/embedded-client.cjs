@@ -46,8 +46,11 @@ async function openEmbeddedFile(options) {
     }
     const handle = await fs.open(file, 'wx', 0o600);
     try { await handle.sync(); } finally { await handle.close(); }
-    const parent = await fs.open(path.dirname(file), 'r');
-    try { await parent.sync(); } finally { await parent.close(); }
+    // Windows cannot flush a folder; its file system journals a new name itself.
+    if (process.platform !== 'win32') {
+      const parent = await fs.open(path.dirname(file), 'r');
+      try { await parent.sync(); } finally { await parent.close(); }
+    }
   }
   let metadata;
   try { metadata = await fs.lstat(file); }
@@ -80,17 +83,18 @@ function checkExportOptions(options) {
 }
 
 // The file has no name any more; the handle keeps it until the stream ends or is cancelled.
-function fileStream(handle, size, signal) {
+function fileStream(handle, size, signal, closed = async () => {}) {
   let offset = 0;
   const fail = async (controller, error) => {
     await handle.close().catch(() => {});
+    await closed();
     controller.error(error);
   };
   return new ReadableStream({
     async pull(controller) {
       if (signal?.aborted) return fail(controller, new common.ClientError('RDB_CANCELLED', 'Embedded export download cancelled', 'read-failed'));
       try {
-        if (offset === size) { await handle.close(); controller.close(); return; }
+        if (offset === size) { await handle.close(); await closed(); controller.close(); return; }
         const chunk = new Uint8Array(Math.min(262144, size - offset));
         const { bytesRead } = await handle.read(chunk, 0, chunk.byteLength, offset);
         if (bytesRead === 0) throw new Error('exported file ended early');
@@ -100,7 +104,7 @@ function fileStream(handle, size, signal) {
         await fail(controller, new common.ClientError('RDB_STORAGE', 'Exported database file could not be read', 'read-failed', { cause: error }));
       }
     },
-    cancel() { return handle.close().catch(() => {}); },
+    cancel() { return handle.close().catch(() => {}).then(closed); },
   }, { highWaterMark: 0 });
 }
 
@@ -144,6 +148,12 @@ class EmbeddedDatabase {
       const file = path.join(folder, 'export.romedb');
       const { sequence, bytes } = await this.#exportTo(file, options);
       const handle = await fs.open(file, 'r');
+      // Unix removes the name of the open file now, so nothing of it stays on disk. Windows
+      // keeps a folder while a file in it is open: there the folder goes when the stream ends.
+      if (process.platform === 'win32') {
+        const remove = () => fs.rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+        return { sequence, size: bytes, body: fileStream(handle, bytes, options.signal, remove) };
+      }
       await fs.rm(folder, { recursive: true });
       return { sequence, size: bytes, body: fileStream(handle, bytes, options.signal) };
     } catch (error) {

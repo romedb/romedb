@@ -10,6 +10,17 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use turso_core::Connection as EngineConnection;
 
+/// Opens a finished file to flush it. Windows flushes only through a handle that may
+/// write (`FlushFileBuffers` answers "Access is denied" otherwise); Unix needs no more
+/// than read access.
+fn open_for_sync(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    options.write(true);
+    options.open(path)
+}
+
 /// What a copy leaves out. The default copies the whole database.
 #[derive(Clone, Debug, Default)]
 pub struct FileExportOptions {
@@ -156,7 +167,7 @@ impl PendingFileExport {
             std::fs::set_permissions(&output, std::fs::Permissions::from_mode(0o600))
                 .map_err(storage)?;
         }
-        let file = std::fs::File::open(&output).map_err(storage)?;
+        let file = open_for_sync(&output).map_err(storage)?;
         file.sync_all().map_err(storage)?;
         let bytes = file.metadata().map_err(storage)?.len();
         if let Some(destination) = &self.destination {
@@ -415,6 +426,7 @@ fn copy_with_retries(
 
 struct Workspace {
     path: PathBuf,
+    #[cfg_attr(not(unix), allow(dead_code))]
     parent: PathBuf,
 }
 
@@ -429,6 +441,7 @@ impl Workspace {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

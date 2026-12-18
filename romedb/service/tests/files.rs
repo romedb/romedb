@@ -1,4 +1,3 @@
-#![cfg(unix)]
 use romedb_service::{
     directory::DirectoryService,
     http::{serve, serve_directory, Token},

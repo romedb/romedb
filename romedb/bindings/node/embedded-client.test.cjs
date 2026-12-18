@@ -1,5 +1,5 @@
 'use strict';
-const { test } = require('node:test');
+const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -15,11 +15,21 @@ async function openInChild(file) {
   return { code, output: output.trim() };
 }
 
+// Windows cannot remove a folder while a database in it is open, and a test closes its
+// databases in hooks that run after the fixture's removal. Those folders go at the end.
+const openFolders = [];
+after(async () => {
+  for (const directory of openFolders) await fs.rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+});
+
 async function fixture(t) {
   const root = path.resolve(__dirname, '../../../..', '.local/tmp');
   await fs.mkdir(root, { recursive: true });
   const directory = await fs.mkdtemp(path.join(root, 'studio-embedded-'));
-  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }).catch(error => {
+    if (process.platform !== 'win32') throw error;
+    openFolders.push(directory);
+  }));
   return { directory, file: path.join(directory, 'app.romedb') };
 }
 
@@ -169,8 +179,9 @@ test('embedded files retain single-process ownership and refuse file aliases', a
   const db = await openEmbedded({ path: file, create: true });
   t.after(() => db.close());
   const alias = path.join(directory, 'alias.romedb');
-  await fs.symlink(file, alias);
-  await assert.rejects(openEmbedded({ path: alias }), error => error.code === 'RDB_VALIDATION');
+  // Windows makes a symbolic link only with a privilege or in developer mode.
+  const linked = await fs.symlink(file, alias).then(() => true, error => { if (process.platform !== 'win32') throw error; return false; });
+  if (linked) await assert.rejects(openEmbedded({ path: alias }), error => error.code === 'RDB_VALIDATION');
   const hardlink = path.join(directory, 'hardlink.romedb');
   await fs.link(file, hardlink);
   await assert.rejects(openEmbedded({ path: hardlink }), error => error.code === 'RDB_VALIDATION');
@@ -192,7 +203,7 @@ test('embedded opens refuse WAL files without changing them and point to the mig
   assert.deepEqual(await snapshot(), before);
 });
 
-test('every file of a new embedded database is readable only by its owner', async t => {
+test('every file of a new embedded database is readable only by its owner', { skip: process.platform === 'win32' && 'Windows has no file modes: a file has the access list of its folder' }, async t => {
   const { directory, file } = await fixture(t);
   const modes = async () => Object.fromEntries(await Promise.all((await fs.readdir(directory)).map(async name => [name, ((await fs.stat(path.join(directory, name))).mode & 0o777).toString(8)])));
   const expected = { 'app.romedb': '600', 'app.romedb-wal': '600', 'app.db-log': '600' };
@@ -363,7 +374,7 @@ test('exportFile copies the database at the sequence it reports while writes con
   assert.equal(exported.sequence, written[2][1]);
   const stats = await fs.stat(destination);
   assert.equal(stats.size, exported.bytes);
-  assert.equal(stats.mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(stats.mode & 0o777, 0o600);
   const copy = await openEmbedded({ path: destination });
   try {
     const marks = (await copy.read([{ sql: 'SELECT n FROM marks ORDER BY n' }])).results[0].rows.map(([n]) => n);
@@ -432,9 +443,12 @@ test('exportFile streams a copy that leaves nothing on disk and stops when cance
   const before = await names(directory);
   const { sequence, size, body } = await db.exportFile();
   assert.equal(sequence, db.sequence);
-  assert.deepEqual(await names(directory), before);
+  // Windows cannot remove the name of an open file: the copy stays in its own folder until the stream ends.
+  const unread = await names(directory);
+  assert.deepEqual(process.platform === 'win32' ? unread.filter(name => !name.startsWith('.romedb-download-')) : unread, before);
   const bytes = new Uint8Array(await new Response(body).arrayBuffer());
   assert.equal(bytes.byteLength, size);
+  assert.deepEqual(await names(directory), before);
   const restored = path.join(directory, 'restored.romedb');
   await fs.writeFile(restored, bytes, { mode: 0o600 });
   const copy = await openEmbedded({ path: restored });

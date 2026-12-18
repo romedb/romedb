@@ -15,6 +15,8 @@ runtime required by the selected client. The 2.0.0 binaries require at most
 glibc 2.38 (CLI), glibc 2.35 (Node/shared library) and GLIBCXX_3.4.29; these symbol
 versions are compatibility floors, not evidence for other distributions.
 Alpine/musl, ARM, Windows and macOS are not qualified binary targets.
+The source builds for Windows x64 and its tests pass there, but no Windows package
+is released; see [Building RomeDB for Windows x64](windows-build.md).
 
 The 2.0.0 release record identifies exact supported runtime
 versions and package tests. That evidence was collected on Ubuntu 24.04 under

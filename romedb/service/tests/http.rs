@@ -1,4 +1,3 @@
-#![cfg(unix)]
 use romedb_service::{
     http::{serve, Token},
     DatabaseService,
@@ -7,7 +6,7 @@ use serde_json::{json, Value};
 use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
-    os::unix::fs::{symlink, PermissionsExt},
+    path::Path,
     sync::Arc,
     time::Duration,
 };
@@ -468,17 +467,55 @@ fn token_files_are_private_exclusive_and_reusable() {
     let original = std::fs::read(&path).unwrap();
     Token::load_or_create(&path).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), original);
-    assert_eq!(
-        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let_others_read(&path, true);
     assert!(Token::load_or_create(&path).is_err());
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let_others_read(&path, false);
+    Token::load_or_create(&path).unwrap();
     let linked = directory.path().join("symlink");
-    symlink(&path, &linked).unwrap();
-    assert!(Token::load_or_create(&linked).is_err());
+    if symbolic_link(&path, &linked) {
+        assert!(Token::load_or_create(&linked).is_err());
+    }
     let hardlink = directory.path().join("hardlink");
     std::fs::hard_link(&path, &hardlink).unwrap();
     assert!(Token::load_or_create(&path).is_err());
+}
+
+#[cfg(unix)]
+fn let_others_read(path: &Path, allowed: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    if allowed {
+        assert_eq!(mode(path), 0o600);
+    }
+    let wanted = if allowed { 0o644 } else { 0o600 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(wanted)).unwrap();
+}
+
+/// `S-1-1-0` is Everyone.
+#[cfg(windows)]
+fn let_others_read(path: &Path, allowed: bool) {
+    let change: &[&str] = if allowed {
+        &["/grant", "*S-1-1-0:(R)"]
+    } else {
+        &["/remove", "*S-1-1-0"]
+    };
+    assert!(std::process::Command::new("icacls")
+        .arg(path)
+        .args(change)
+        .output()
+        .unwrap()
+        .status
+        .success());
+}
+
+#[cfg(unix)]
+fn symbolic_link(target: &Path, link: &Path) -> bool {
+    std::os::unix::fs::symlink(target, link).unwrap();
+    true
+}
+
+/// Windows lets a user make a symbolic link only with a privilege or in developer mode.
+#[cfg(windows)]
+fn symbolic_link(target: &Path, link: &Path) -> bool {
+    std::os::windows::fs::symlink_file(target, link).is_ok()
 }
