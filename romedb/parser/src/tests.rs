@@ -76,7 +76,7 @@ fn sql_is_preserved() {
 #[test]
 fn patch_arrays_do_not_change_sql_bracket_names() {
     for sql in [
-        "UPDATE [docs] AS [patch] SET [items] = [other]",
+        "UPDATE [docs] AS [patch] SET [items] = 1 WHERE [n] = [other]",
         "SELECT [patch], [a[0] FROM [docs]",
         "SELECT [items] [PATCH] FROM [docs]",
     ] {
@@ -98,6 +98,56 @@ fn patch_arrays_do_not_change_sql_bracket_names() {
     assert_eq!(predicate, Some("[n]=1".into()));
     assert_eq!(returning, Some("[id]".into()));
 }
+#[test]
+fn a_bracket_after_the_equals_sign_of_set_starts_an_array() {
+    let texts =
+        |sql: &str| -> Vec<String> { tokenize(sql).unwrap().into_iter().map(|t| t.text).collect() };
+    assert_eq!(
+        texts("UPDATE docs SET [tags] = [5, [n]] WHERE [n] = [m]"),
+        [
+            "UPDATE", "docs", "SET", "tags", "=", "[", "5", ",", "[", "n", "]", "]", "WHERE", "n",
+            "=", "m"
+        ]
+    );
+    assert_eq!(
+        texts("INSERT INTO docs(a) VALUES([b]) ON CONFLICT(a) DO UPDATE SET a = [1] RETURNING [a]"),
+        [
+            "INSERT",
+            "INTO",
+            "docs",
+            "(",
+            "a",
+            ")",
+            "VALUES",
+            "(",
+            "b",
+            ")",
+            "ON",
+            "CONFLICT",
+            "(",
+            "a",
+            ")",
+            "DO",
+            "UPDATE",
+            "SET",
+            "a",
+            "=",
+            "[",
+            "1",
+            "]",
+            "RETURNING",
+            "a"
+        ]
+    );
+    assert_eq!(
+        texts("SELECT [set] FROM docs WHERE [set] = [5, 6]; UPDATE docs SET a = [1]"),
+        [
+            "SELECT", "set", "FROM", "docs", "WHERE", "set", "=", "5, 6", ";", "UPDATE", "docs",
+            "SET", "a", "=", "[", "1", "]"
+        ]
+    );
+}
+
 #[test]
 fn collection_and_records() {
     assert_eq!(

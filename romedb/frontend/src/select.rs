@@ -4707,7 +4707,8 @@ pub(crate) fn expand_paths(sql: &str) -> Result<String> {
 }
 
 pub(crate) fn expand_records(connection: Option<&Connection>, sql: &str) -> Result<String> {
-    let graph = crate::graph::expand_sources(sql)?;
+    let literals = crate::update::expand_literals(sql)?;
+    let graph = crate::graph::expand_sources(&literals)?;
     let sql = graph.as_ref();
     let tokens = romeql_parser::tokenize(sql)?;
     let mut out = String::new();

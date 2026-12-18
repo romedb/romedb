@@ -1,6 +1,7 @@
 //! RomeQL field-path assignments are normalized before the stock SQL parser.
 use crate::{quote, Document, Error, Result, Value};
-use romeql_parser::{Kind, Token};
+use romeql_parser::{Kind, SetClauses, Token};
+use std::borrow::Cow;
 
 pub(crate) struct UpdateSyntax {
     pub sql: String,
@@ -28,6 +29,8 @@ fn path(tokens: &[Token]) -> Option<Vec<String>> {
     Some(path)
 }
 pub(crate) fn normalize(sql: &str) -> Result<Option<UpdateSyntax>> {
+    let literals = expand_literals(sql)?;
+    let sql = literals.as_ref();
     let tokens = romeql_parser::tokenize(sql)?;
     if tokens.first().is_none_or(|t| !word(t, "UPDATE")) {
         return Ok(None);
@@ -145,6 +148,129 @@ pub(crate) fn normalize(sql: &str) -> Result<Option<UpdateSyntax>> {
         paths,
         unset: unset_paths,
     }))
+}
+pub(crate) fn expand_literals(sql: &str) -> Result<Cow<'_, str>> {
+    let may_assign = sql.contains(['[', '{'])
+        && sql
+            .as_bytes()
+            .windows(3)
+            .any(|word| word.eq_ignore_ascii_case(b"SET"));
+    if !may_assign {
+        return Ok(Cow::Borrowed(sql));
+    }
+    let tokens = romeql_parser::tokenize(sql)?;
+    let mut clauses = SetClauses::default();
+    let mut depth = 0usize;
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut i = 0;
+    while i < tokens.len() {
+        let t = &tokens[i];
+        if depth == 0
+            && clauses.open()
+            && (symbol(t, "[") || symbol(t, "{"))
+            && i > 0
+            && symbol(&tokens[i - 1], "=")
+        {
+            romeql_parser::validate_delimiter_depth(&tokens)?;
+            out.push_str(&sql[copied..t.start]);
+            i = literal(sql, &tokens, i, &mut out)?;
+            copied = tokens[i - 1].end;
+            continue;
+        }
+        if t.kind == Kind::Symbol {
+            match t.text.as_str() {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        if depth == 0 {
+            clauses.next(t);
+        }
+        i += 1;
+    }
+    if copied == 0 {
+        return Ok(Cow::Borrowed(sql));
+    }
+    out.push_str(&sql[copied..]);
+    Ok(Cow::Owned(out))
+}
+fn literal(sql: &str, tokens: &[Token], open: usize, out: &mut String) -> Result<usize> {
+    let array = tokens[open].text == "[";
+    let close = if array { "]" } else { "}" };
+    out.push_str(if array {
+        "array::new("
+    } else {
+        "doc::from_entries(array::new("
+    });
+    let mut copied = tokens[open].end;
+    let mut parentheses = 0usize;
+    let mut key_next = !array;
+    let mut i = open + 1;
+    loop {
+        let t = tokens
+            .get(i)
+            .ok_or_else(|| Error::Validation("an array or object value is not closed".into()))?;
+        if parentheses == 0 && symbol(t, close) {
+            out.push_str(&sql[copied..t.start]);
+            out.push_str(match (array, key_next) {
+                (true, _) => ")",
+                (false, true) => "))",
+                (false, false) => ")))",
+            });
+            return Ok(i + 1);
+        }
+        if parentheses == 0 && key_next {
+            let named = t.kind == Kind::Word
+                || (t.kind == Kind::Identifier && sql.as_bytes()[t.start] == b'"');
+            if !named {
+                return Err(Error::Validation(
+                    "object keys use bare or double-quoted names".into(),
+                ));
+            }
+            if tokens.get(i + 1).is_none_or(|colon| !symbol(colon, ":")) {
+                return Err(Error::Validation("expected object colon".into()));
+            }
+            out.push_str(&sql[copied..t.start]);
+            out.push_str("array::new('");
+            out.push_str(&t.text.replace('\'', "''"));
+            out.push_str("',");
+            copied = tokens[i + 1].end;
+            key_next = false;
+            i += 2;
+            continue;
+        }
+        if parentheses == 0 && symbol(t, ",") {
+            out.push_str(&sql[copied..t.start]);
+            if !array {
+                out.push(')');
+                key_next = true;
+            }
+            if tokens.get(i + 1).is_none_or(|next| !symbol(next, close)) {
+                out.push(',');
+            }
+            copied = t.end;
+            i += 1;
+            continue;
+        }
+        if symbol(t, "[") || symbol(t, "{") {
+            out.push_str(&sql[copied..t.start]);
+            i = literal(sql, tokens, i, out)?;
+            copied = tokens[i - 1].end;
+            continue;
+        }
+        if symbol(t, "(") {
+            parentheses += 1;
+        }
+        if symbol(t, ")") {
+            parentheses = parentheses.saturating_sub(1);
+        }
+        i += 1;
+    }
+}
+fn symbol(t: &Token, text: &str) -> bool {
+    t.kind == Kind::Symbol && t.text == text
 }
 pub(crate) fn validate_targets(paths: &[Vec<String>]) -> Result<()> {
     for (i, path) in paths.iter().enumerate() {
