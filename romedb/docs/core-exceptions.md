@@ -7,6 +7,73 @@ below tracks upstream replacement candidates; no patch is removed from the
 existing pinned engine merely because a newer upstream revision contains a fix.
 No automatic removal or periodic monitoring is configured.
 
+## Index seeks compare the columns on the page first (2026-12-18)
+
+`indexbtree_move_to_inner` and `indexbtree_seek_impl` in `core/storage/btree.rs` compare
+the cells of a page with the seek key. Upstream reads the whole payload of a cell that
+has overflow pages before each comparison. An FTS backing index stores rows of
+`(path, chunk_no, bytes)` with 512 KiB of `bytes`, so every comparison of a seek read 128
+overflow pages to compare a path of about 50 bytes. On the file of the entry below, with
+that entry's change in place, one `search::text` still read 1,183 overflow chains, 377 of
+them in seeks.
+
+`BTreeCursor::local_payload_orders_cell` now counts the compared columns that lie whole
+in the part of the payload on the page. When all of them do, or when those that do
+already differ from the key, the comparison uses the bytes on the page and reads no
+overflow page. A comparison stops at the first column that differs, so its result is the
+same. When the columns on the page are equal to the key and more columns follow, the
+overflow pages are read as before. This applies to every index, not only to FTS backing
+indexes.
+
+The file reads of the first search went from 421.8 MB to 353.3 MB, for 346.9 MB of
+distinct pages. With both changes, the first search in a new process took 2.5 to 2.9 s
+instead of 4.3 to 5.2 s when the file was not in the operating system's cache, and 1.03 s
+instead of 2.64 s when it was.
+
+Keep this exception until upstream compares an index cell without reading overflow pages
+that the comparison does not need. The regression is
+`index_seek_on_leading_columns_reads_no_overflow_page` in `core/storage/btree.rs`: a seek
+over 40 rows with 64 KiB blobs reads fewer pages than one overflow chain (16 pages) for a
+key of the leading column, and fewer than two chains for a key that also has an empty
+blob; without the change the first seek reads 82 pages.
+`index_seek_over_cells_with_overflow_matches_sorted_rows` checks 3,000 seeks of the four
+range kinds, with keys of one to three columns, against a sorted list of 300 rows whose
+text and blob columns end before, at and after the part of the payload on the page.
+
+## FTS opens take their segments from the cached searcher (2026-12-18)
+
+`chunk_load_state` in `core/index_method/fts/mod.rs` decides which segments an open of
+the index must read from the backing B-tree. Upstream looks only in the cache of segment
+bytes, which keeps at most 192 MiB (`FTS_MAX_RETAINED_CACHE_BYTES`). When the index is
+larger than that, every statement reads the segments that the cache dropped again, and
+then finds a cached searcher for the same segment set and throws the new copy away. The
+cached searcher already holds those bytes, because its Tantivy directory reads them.
+
+Measured on a 1.95 GB RomeDB file with 400,000 documents and a 347 MB index in 30
+segments: each open after the first read 11 or 17 of the 30 segments again, and one
+`search::text` opens the index four times. The first search in a new process read
+1,000 MB from the file for 346.9 MB of distinct pages, and each later search read 760 MB
+(about 1.8 s with the file in the operating system's cache).
+
+A searcher cache entry now also keeps the `SegmentData` of its segments
+(`SearcherCacheEntry::resident_segments`), and `chunk_load_state` takes a segment from
+there when the byte cache does not have it. The entry held the file bytes before, through
+its `Index`; it now also keeps the document identities of its segments. The peak memory
+of the measured search went down, from 872 MB to 402 MB, because no segment is loaded
+twice. `SearcherCache::purge_segments` drops the entries of a rolled-back transaction as
+before, so a segment that was never committed cannot come back.
+
+With this change the first search reads 421.8 MB and each later search reads 3.7 MB;
+21 searches for one word in one process took 1.24 s instead of 9.45 s (this number
+includes the seek change above).
+
+Keep this exception until an upstream open reuses the segments of a cached searcher, or
+upstream no longer loads every segment before a search. The regression is
+`fts_search_does_not_reload_segments_that_the_cached_searcher_holds` in
+`tests/integration/index_method/mod.rs`: with a retained-bytes budget of one byte, a
+second search over more than one segment reads no segment (without the change the count
+of loaded segments goes from 6 to 12).
+
 ## Unit tests remove only their own database from the registry (2026-11-25)
 
 Test-only backport of upstream `c7588f403` (2026-10-18, upstream issue #9575); no engine

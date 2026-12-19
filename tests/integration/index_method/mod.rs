@@ -4842,6 +4842,51 @@ fn fts_tiny_retained_cache_budget_only_affects_performance() {
 
 #[cfg(all(feature = "fts", feature = "test_helper", not(target_family = "wasm")))]
 #[test]
+fn fts_search_does_not_reload_segments_that_the_cached_searcher_holds() {
+    use turso_core::index_method::fts::set_fts_retained_cache_bytes_for_test;
+
+    let tmp_db = TempDatabase::builder()
+        .with_opts(turso_core::DatabaseOpts::new().with_index_method(true))
+        .build();
+    let conn = tmp_db.connect_limbo();
+
+    conn.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, body TEXT)")
+        .unwrap();
+    conn.execute("CREATE INDEX docs_fts ON docs USING fts(body)")
+        .unwrap();
+
+    set_fts_retained_cache_bytes_for_test(Some(1));
+    for id in 1..=4 {
+        conn.execute(format!(
+            "INSERT INTO docs VALUES ({id}, 'steady words {id}')"
+        ))
+        .unwrap();
+    }
+    let search = || {
+        limbo_exec_rows(
+            &conn,
+            "SELECT count(*) FROM docs WHERE fts_match(body, 'steady')",
+        )
+    };
+    assert_eq!(search(), vec![vec![rusqlite::types::Value::Integer(4)]]);
+    let before = fts_attachment_test_stats(&tmp_db, &conn, "docs", "docs_fts");
+    assert!(
+        before.segment_count.unwrap() > 1,
+        "the retained bytes hold one segment, so the index needs more than one"
+    );
+
+    assert_eq!(search(), vec![vec![rusqlite::types::Value::Integer(4)]]);
+    let after = fts_attachment_test_stats(&tmp_db, &conn, "docs", "docs_fts");
+    set_fts_retained_cache_bytes_for_test(None);
+
+    assert_eq!(
+        after.full_snapshot_loads, before.full_snapshot_loads,
+        "a search over an unchanged index must not read segment files again"
+    );
+}
+
+#[cfg(all(feature = "fts", feature = "test_helper", not(target_family = "wasm")))]
+#[test]
 fn fts_create_persists_real_index_incarnation() {
     let tmp_db = TempDatabase::builder()
         .with_opts(turso_core::DatabaseOpts::new().with_index_method(true))

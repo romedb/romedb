@@ -496,6 +496,7 @@ fn searcher_key(segments: &[LoadedSegment]) -> SearcherKey {
 
 struct SearcherCacheEntry {
     key: SearcherKey,
+    resident_segments: Vec<(SegmentId, Arc<SegmentData>)>,
     index: Index,
     reader: IndexReader,
     parser: Arc<tantivy::query::QueryParser>,
@@ -522,6 +523,16 @@ impl SearcherCache {
         while self.entries.len() > FTS_MAX_CACHED_SEARCHERS {
             self.entries.remove(0);
         }
+    }
+
+    fn resident_segment(&self, id: &SegmentId) -> Option<Arc<SegmentData>> {
+        self.entries.iter().rev().find_map(|entry| {
+            entry
+                .resident_segments
+                .iter()
+                .find(|(segment, _)| segment == id)
+                .map(|(_, data)| Arc::clone(data))
+        })
     }
 
     fn purge_segments(&mut self, ids: &[SegmentId]) {
@@ -1420,6 +1431,11 @@ impl FtsCursor {
         if publish_to_cache {
             self.shared.searchers.lock().put(SearcherCacheEntry {
                 key,
+                resident_segments: self
+                    .segments
+                    .iter()
+                    .map(|segment| (segment.id(), Arc::clone(&segment.data)))
+                    .collect(),
                 index: index.clone(),
                 reader: IndexReader::clone(&reader),
                 parser: Arc::clone(&parser),
@@ -1888,17 +1904,33 @@ impl FtsCursor {
         }
     }
 
-    /// The state that loads chunk rows for scanned descriptors the byte
-    /// cache does not already hold. Cache hits are collected here.
+    /// The state that loads chunk rows for scanned descriptors that neither
+    /// the byte cache nor a cached searcher already holds. Cache hits are
+    /// collected here.
     fn chunk_load_state(&mut self) -> FtsState {
-        let mut queue = Vec::new();
-        let mut cache = self.shared.segment_bytes.lock();
-        for (idx, descriptor) in self.scan_descriptors.iter().enumerate() {
-            match cache.get(&descriptor.segment_id) {
-                Some(data) => {
-                    self.scan_data.insert(descriptor.segment_id, data);
+        let mut absent = Vec::new();
+        {
+            let mut cache = self.shared.segment_bytes.lock();
+            for (idx, descriptor) in self.scan_descriptors.iter().enumerate() {
+                match cache.get(&descriptor.segment_id) {
+                    Some(data) => {
+                        self.scan_data.insert(descriptor.segment_id, data);
+                    }
+                    None => absent.push(idx),
                 }
-                None => queue.push(idx),
+            }
+        }
+        let mut queue = Vec::new();
+        {
+            let searchers = self.shared.searchers.lock();
+            for idx in absent {
+                let id = self.scan_descriptors[idx].segment_id;
+                match searchers.resident_segment(&id) {
+                    Some(data) => {
+                        self.scan_data.insert(id, data);
+                    }
+                    None => queue.push(idx),
+                }
             }
         }
         FtsState::LoadChunks {
