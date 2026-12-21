@@ -257,8 +257,9 @@ errors are unchanged:
   `k * entries / count` candidates. Otherwise the spatial candidates drive the
   statement, and the scalar index is not scanned.
 
-RomeDB rejects `field IS NOT NULL` when the field holds an object, so the NULL
-exclusion is written on the distance value. Statements outside these forms keep
+The planner recognizes the NULL exclusion only on the distance value. `field IS
+NOT NULL` is an ordinary condition: it is true for a field that holds an object,
+and it does not select the nearest plan. Statements outside these forms keep
 ordinary SQL semantics, and EXPLAIN shows any scan.
 
 ## 8. Index format and migration

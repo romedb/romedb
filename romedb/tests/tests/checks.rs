@@ -956,3 +956,38 @@ fn direct_rust_check_depth_is_rejected_before_definition_changes() {
     q(&c, "ROLLBACK");
     assert!(q(&c, "SELECT * FROM users").rows.is_empty());
 }
+#[test]
+fn checks_test_fields_that_hold_arrays_or_objects_for_null() {
+    let db = Database::open(":memory:").expect("open");
+    let c = db.connect().expect("connect");
+    q(&c, "CREATE TABLE docs");
+    q(
+        &c,
+        "DEFINE FIELD profile ON docs TYPE object CHECK (profile IS NOT NULL)",
+    );
+    q(
+        &c,
+        "DEFINE FIELD name ON docs TYPE string CHECK ((tags IS NULL OR length(name) > 0) AND profile NOTNULL AND NULL IS NOT (profile) AND NOT (profile ISNULL))",
+    );
+    q(&c, "INSERT INTO docs {id:docs:a,profile:{a:1},name:'x'}");
+    q(
+        &c,
+        "INSERT INTO docs {id:docs:b,profile:{},name:'x',tags:[1]}",
+    );
+    q(&c, "INSERT INTO docs {id:docs:c,profile:{a:1},name:''}");
+    let error = c
+        .execute(
+            "INSERT INTO docs {id:docs:d,profile:{a:1},name:'',tags:[1]}",
+            &Parameters::new(),
+        )
+        .expect_err("empty name with tags");
+    assert_eq!(error.code(), "RDB_VALIDATION");
+    assert!(
+        error.to_string().contains("CHECK failed for field name"),
+        "{error}"
+    );
+    assert_eq!(
+        q(&c, "SELECT count(*) FROM docs").rows,
+        vec![vec![Value::Integer(3)]]
+    );
+}

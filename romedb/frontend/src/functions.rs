@@ -244,10 +244,17 @@ fn get(args: &[ExtValue], mode: u8) -> Result<ExtValue> {
     if mode == 1 || mode == 3 {
         return Ok(ExtValue::from_blob(value.encode()?));
     }
-    if mode == 2 {
-        return ordered(&value);
-    }
-    scalar_result(&value)
+    let result = if mode == 2 {
+        ordered(&value)
+    } else {
+        scalar_result(&value)
+    };
+    result.map_err(|error| match error {
+        Error::Validation(message) if !path.is_empty() => {
+            Error::Validation(format!("field \"{}\": {message}", path.join(".")))
+        }
+        error => error,
+    })
 }
 fn ordered(value: &Value) -> Result<ExtValue> {
     if let Value::Binary(bytes) = value {

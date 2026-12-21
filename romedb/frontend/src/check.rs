@@ -92,6 +92,7 @@ enum FieldBinding {
     Key,
     Typed,
     Sql,
+    NotNull,
 }
 
 fn bind_field(
@@ -114,6 +115,13 @@ fn bind_field(
             FieldBinding::Typed => EngineValue::Blob(value.encode()?),
             FieldBinding::Key => crate::index_scalar(value)?,
             FieldBinding::Sql => crate::scalar(value)?,
+            FieldBinding::NotNull => {
+                if matches!(value, Value::Null) {
+                    EngineValue::Null
+                } else {
+                    EngineValue::Numeric(turso_core::Numeric::Integer(1))
+                }
+            }
         });
         let index =
             u32::try_from(bindings.len()).map_err(|_| invalid("too many CHECK references"))?;
@@ -327,6 +335,14 @@ fn lower_mode(
         Expr::Literal(_) => {}
         Expr::Variable(_) => return Err(invalid("CHECK cannot contain bound parameters")),
         Expr::Binary(a, op, b) => {
+            if matches!(op, Operator::Is | Operator::IsNot) {
+                let null = |value: &Expr| matches!(value, Expr::Literal(Literal::Null));
+                if (null(b) && bind_field(a, doc, bindings, FieldBinding::NotNull)?)
+                    || (null(a) && bind_field(b, doc, bindings, FieldBinding::NotNull)?)
+                {
+                    return Ok(());
+                }
+            }
             if matches!(
                 op,
                 Operator::Equals | Operator::NotEquals | Operator::Is | Operator::IsNot
@@ -375,7 +391,11 @@ fn lower_mode(
         }
         Expr::Unary(UnaryOperator::Positive, e) => lower_mode(e, doc, bindings, binding)?,
         Expr::Unary(_, e) => lower_mode(e, doc, bindings, FieldBinding::Sql)?,
-        Expr::IsNull(e) | Expr::NotNull(e) => lower(e, doc, bindings)?,
+        Expr::IsNull(e) | Expr::NotNull(e) => {
+            if !bind_field(e, doc, bindings, FieldBinding::NotNull)? {
+                lower(e, doc, bindings)?;
+            }
+        }
         Expr::Cast { expr: e, type_name } => {
             let Some(t) = type_name else {
                 return Err(invalid("CHECK CAST requires a built-in scalar type"));

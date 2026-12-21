@@ -2626,3 +2626,213 @@ fn keyword_columns_keep_their_names_when_a_document_table_appears_in_a_subquery(
     assert_eq!(returned.columns, vec!["plan"]);
     assert_eq!(returned.rows, vec![vec![Value::String("basic".into())]]);
 }
+
+fn documents_with_array_and_object_fields() -> (Database, romedb::Connection) {
+    let db = Database::open(":memory:").expect("open");
+    let c = db.connect().expect("connect");
+    query(&c, "CREATE TABLE docs");
+    query(
+        &c,
+        "INSERT INTO docs {id: docs:a, n: 1, tags: [1, 2], o: {a: 1}}",
+    );
+    query(&c, "INSERT INTO docs {id: docs:b, n: 2}");
+    query(
+        &c,
+        "INSERT INTO docs {id: docs:c, n: 3, tags: null, o: null}",
+    );
+    query(&c, "INSERT INTO docs {id: docs:d, n: 4, tags: [], o: {}}");
+    (db, c)
+}
+fn integers(result: romedb::QueryResult) -> Vec<i64> {
+    result
+        .rows
+        .into_iter()
+        .map(|row| match row[0] {
+            Value::Integer(n) => n,
+            ref other => panic!("expected an integer, got {other:?}"),
+        })
+        .collect()
+}
+#[test]
+fn null_tests_are_false_for_fields_that_hold_arrays_or_objects() {
+    let (_db, c) = documents_with_array_and_object_fields();
+    for (condition, expected) in [
+        ("tags IS NULL", vec![2, 3]),
+        ("o IS NULL", vec![2, 3]),
+        ("tags IS NOT NULL", vec![1, 4]),
+        ("o IS NOT NULL", vec![1, 4]),
+        ("tags ISNULL", vec![2, 3]),
+        ("o NOTNULL", vec![1, 4]),
+        ("NULL IS tags", vec![2, 3]),
+        ("NULL IS NOT o", vec![1, 4]),
+        ("NOT (tags IS NULL)", vec![1, 4]),
+        ("(tags) IS NULL", vec![2, 3]),
+        ("docs.tags IS NULL", vec![2, 3]),
+        ("docs.o.a IS NULL", vec![2, 3, 4]),
+        ("docs.o.a IS NOT NULL", vec![1]),
+        ("tags IS NULL AND n > 2", vec![3]),
+        ("tags IS NULL OR n = 1", vec![1, 2, 3]),
+        ("coalesce(tags, o) IS NULL", vec![2, 3]),
+        ("array::new(n) IS NOT NULL", vec![1, 2, 3, 4]),
+        ("CASE WHEN o IS NULL THEN 0 ELSE 1 END = 1", vec![1, 4]),
+    ] {
+        assert_eq!(
+            integers(query(
+                &c,
+                &format!("SELECT n FROM docs WHERE {condition} ORDER BY n")
+            )),
+            expected,
+            "{condition}"
+        );
+    }
+    assert_eq!(
+        query(&c, "SELECT count(*) FROM docs WHERE tags IS NULL").rows,
+        vec![vec![Value::Integer(2)]]
+    );
+    assert_eq!(
+        query(
+            &c,
+            "SELECT n, tags IS NULL, o IS NOT NULL FROM docs ORDER BY n"
+        )
+        .rows,
+        vec![
+            vec![Value::Integer(1), Value::Integer(0), Value::Integer(1)],
+            vec![Value::Integer(2), Value::Integer(1), Value::Integer(0)],
+            vec![Value::Integer(3), Value::Integer(1), Value::Integer(0)],
+            vec![Value::Integer(4), Value::Integer(0), Value::Integer(1)],
+        ]
+    );
+    assert_eq!(
+        integers(query(
+            &c,
+            "SELECT n FROM docs ORDER BY tags IS NULL, n DESC"
+        )),
+        vec![4, 1, 3, 2]
+    );
+    assert_eq!(
+        integers(query(
+            &c,
+            "SELECT n FROM docs GROUP BY n HAVING max(o IS NULL) = 1 ORDER BY n"
+        )),
+        vec![2, 3]
+    );
+    let array = Parameters::from([(
+        "$value".into(),
+        Value::Array(vec![Value::Integer(1), Value::Integer(2)]),
+    )]);
+    assert_eq!(
+        integers(
+            c.execute(
+                "SELECT n FROM docs WHERE $value IS NOT NULL AND tags IS NULL ORDER BY n",
+                &array
+            )
+            .expect("array parameter")
+        ),
+        vec![2, 3]
+    );
+    query(&c, "CREATE TABLE links");
+    query(&c, "INSERT INTO links {id: links:x, target: docs:a}");
+    query(&c, "INSERT INTO links {id: links:y, target: docs:b}");
+    query(&c, "INSERT INTO links {id: links:z, target: docs:missing}");
+    assert_eq!(
+        query(
+            &c,
+            "SELECT count(*) FROM links l LEFT JOIN docs d ON l.target = d.id WHERE d.tags IS NULL"
+        )
+        .rows,
+        vec![vec![Value::Integer(2)]]
+    );
+}
+#[test]
+fn writes_filter_on_null_tests_of_fields_that_hold_arrays_or_objects() {
+    let (_db, c) = documents_with_array_and_object_fields();
+    assert_eq!(
+        query(&c, "UPDATE docs SET seen = 1 WHERE tags IS NULL").affected,
+        2
+    );
+    assert_eq!(
+        query(&c, "UPDATE docs SET seen = 2 WHERE o IS NOT NULL").affected,
+        2
+    );
+    assert_eq!(
+        query(&c, "SELECT n, seen FROM docs ORDER BY n").rows,
+        vec![
+            vec![Value::Integer(1), Value::Integer(2)],
+            vec![Value::Integer(2), Value::Integer(1)],
+            vec![Value::Integer(3), Value::Integer(1)],
+            vec![Value::Integer(4), Value::Integer(2)],
+        ]
+    );
+    assert_eq!(
+        query(&c, "DELETE FROM docs WHERE tags IS NOT NULL").affected,
+        2
+    );
+    assert_eq!(
+        integers(query(&c, "SELECT n FROM docs ORDER BY n")),
+        vec![2, 3]
+    );
+}
+#[test]
+fn comparing_a_field_that_holds_an_array_or_object_fails_with_a_clear_error() {
+    let (_db, c) = documents_with_array_and_object_fields();
+    let array = "an array cannot be compared, sorted, indexed or used as a scalar value";
+    let object = "an object cannot be compared, sorted, indexed or used as a scalar value";
+    for (sql, expected) in [
+        (
+            "SELECT n FROM docs WHERE tags = 1",
+            format!("field \"tags\": {array}"),
+        ),
+        (
+            "SELECT n FROM docs WHERE tags <> 1",
+            format!("field \"tags\": {array}"),
+        ),
+        (
+            "SELECT n FROM docs WHERE o IS 1",
+            format!("field \"o\": {object}"),
+        ),
+        (
+            "SELECT n FROM docs WHERE docs.o = 1",
+            format!("field \"o\": {object}"),
+        ),
+        (
+            "SELECT n FROM docs ORDER BY tags",
+            format!("field \"tags\": {array}"),
+        ),
+        (
+            "SELECT n FROM docs ORDER BY o",
+            format!("field \"o\": {object}"),
+        ),
+        (
+            "UPDATE docs SET seen = 1 WHERE tags = 1",
+            format!("field \"tags\": {array}"),
+        ),
+        (
+            "SELECT n FROM docs WHERE tags > 1",
+            format!("field \"tags\": {array}"),
+        ),
+        (
+            "SELECT n FROM docs WHERE tags BETWEEN 1 AND 2",
+            format!("field \"tags\": {array}"),
+        ),
+        ("SELECT n FROM docs WHERE length(o) > 0", object.to_owned()),
+        (
+            "DELETE FROM docs WHERE o < 1",
+            format!("field \"o\": {object}"),
+        ),
+        ("SELECT n FROM docs WHERE tags + 1 > 0", array.to_owned()),
+    ] {
+        let error = c
+            .execute(sql, &Parameters::new())
+            .expect_err(sql)
+            .to_string();
+        assert!(error.contains(&expected), "{sql}: {error}");
+    }
+    assert_eq!(
+        integers(query(&c, "SELECT n FROM docs WHERE tags IN (1, 2)")),
+        Vec::<i64>::new()
+    );
+    assert_eq!(
+        integers(query(&c, "SELECT n FROM docs ORDER BY n")),
+        vec![1, 2, 3, 4]
+    );
+}
