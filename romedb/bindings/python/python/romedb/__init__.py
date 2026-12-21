@@ -14,7 +14,7 @@ from typing import Any, Iterator
 
 from . import _native
 
-__version__ = "0.2.35"
+__version__ = "0.2.36"
 __all__ = [
     "Database",
     "Record",
