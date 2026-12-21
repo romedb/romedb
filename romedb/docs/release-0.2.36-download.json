@@ -1,0 +1,49 @@
+{
+  "version": "0.2.36",
+  "verifiedAtUtc": "2026-12-21T07:43:15.837072+00:00",
+  "releaseUrl": "https://github.com/romedb/romedb/releases/tag/romedb-v0.2.36",
+  "archiveUrl": "https://github.com/romedb/romedb/releases/download/romedb-v0.2.36/romedb-0.2.36-linux-x64.tar.gz",
+  "archiveSha256": "761c64d432aab36da313cdbdb657c891f6382fffee5626bbe027983a12571fc8",
+  "archiveBytes": 105552682,
+  "archiveReproduced": "the downloaded tar.gz is byte-identical to the archive built from the assembled bundle (fixed owner and commit-time mtimes)",
+  "sourceCommit": "2660acf48f73508e6bf5da6624bad31f3b273906",
+  "sourceArchiveSha256": "d5f60d27a1a4b2304afefc325dec9d17cf07481ea8c442f9fd431ce1b965ab31",
+  "anonymousDownload": true,
+  "outerChecksumMatches": true,
+  "internalChecksumsPass": true,
+  "internalFiles": 398,
+  "sourceArchiveMatchesTag": "the tag is on the manifest's source commit and the source archive has the manifest's checksum",
+  "cAbiSmoke": "not repeated on the download; the c-abi group passed on the same files before assembly",
+  "cliVersion": "bin/romedb --version prints 'romedb 0.2.36'",
+  "nodePackageAsset": {
+    "url": "https://github.com/romedb/romedb/releases/download/romedb-v0.2.36/romedb-node-0.2.36.tgz",
+    "sha256": "0aa8ca65d24e5e45e498f6ba7e99e55f87f2bd96391715b03b63fff87003a2ef",
+    "bytes": 15689550,
+    "matchesBundle": "byte-identical to packages/romedb-node-0.2.36.tgz in the archive"
+  },
+  "npmPackage": {
+    "url": "https://www.npmjs.com/package/@romedb/node/v/0.2.36",
+    "tarball": "https://registry.npmjs.org/@romedb/node/-/node-0.2.36.tgz",
+    "matchesAsset": "the registry tarball is byte-identical to romedb-node-0.2.36.tgz",
+    "dependsOn": "@romedb/client 0.2.36",
+    "publishedBy": "GitHub Actions run https://github.com/romedb/romedb/actions/runs/50752889403 of npm-publish.yml through npm trusted publishing, without an npm token",
+    "provenance": "npm audit signatures reports a verified attestation; transparency log https://search.sigstore.dev/?logIndex=4524390879"
+  },
+  "consumerChecks": "from clean npm installs of @romedb/client and @romedb/node 0.2.36, on Node 22.0.0 and 24.19.0: one installed copy of @romedb/client; Record is the same class through @romedb/client and @romedb/node/client; @romedb/client/uploads gives createUploader as CommonJS and as an ES module; db.files of a Cloud connection has its calls, with the job calls and createDownloadUrls; waitForJob returns a job that ends as skipped, with its reason; floats written as parameters and computed in a query come back with the same values; an array and an object written as SET values of UPDATE, and an array in ON CONFLICT DO UPDATE, are stored; a null test on a field that holds an array or an object answers, in both directions; a streamed exportFile gives the whole database file and leaves no file beside the database; the released bin/romedb serve stores a 9 MiB file sent by the published client in two parts, shows its row in romedb_files, gives its bytes back through one and through several download URLs, reports usage, answers \"unavailable\" to a job and removes the bytes on delete; in an embedded database CREATE TABLE romedb_mine and an INSERT into romedb_files are refused, and the 0.2.28 statements still run. pnpm add of the romedb-node-0.2.36.tgz asset URL alone installs @romedb/client 0.2.36 from the registry, and the embedded checks pass there",
+  "workersCheck": "not repeated in workerd: this release does not change the client",
+  "cloudCheck": "not repeated on the hosted service: romedb/cloud runs image romedb-engine-0235-r3 (engine commit 76ab4b5d7), which has this release's full-text change since 2026-12-19 and does not have its null test change",
+  "manifestSha256": "c89c1fb8bece73b1ef3e039871e5739bbae2eae66fcc875b53b72042e312c3e3",
+  "clientPackageAsset": {
+    "url": "https://github.com/romedb/romedb/releases/download/romedb-v0.2.36/romedb-client-0.2.36.tgz",
+    "sha256": "8f08250d07c167acddcc64461f25b159429370076e5c6af33d8929c54c9f5428",
+    "bytes": 61096,
+    "matchesBundle": "byte-identical to packages/romedb-client-0.2.36.tgz in the archive"
+  },
+  "npmClientPackage": {
+    "url": "https://www.npmjs.com/package/@romedb/client/v/0.2.36",
+    "tarball": "https://registry.npmjs.org/@romedb/client/-/client-0.2.36.tgz",
+    "matchesAsset": "the registry tarball is byte-identical to romedb-client-0.2.36.tgz",
+    "publishedBy": "the same run, before @romedb/node",
+    "provenance": "npm audit signatures reports a verified attestation; transparency log https://search.sigstore.dev/?logIndex=4524390394"
+  }
+}
