@@ -17,7 +17,6 @@ use romedb::CancellationToken;
 use sha2::{Digest, Sha256};
 use std::{
     convert::Infallible,
-    fs::File,
     future::Future,
     io::{Read, Write},
     path::Path,
@@ -375,9 +374,8 @@ enum UploadAction {
 impl FileRoute {
     fn methods(&self) -> &'static [&'static str] {
         match self {
-            Self::Usage | Self::Upload(_) | Self::Files | Self::Content(_) | Self::Deletion(_) => {
-                &["GET"]
-            }
+            Self::Usage | Self::Upload(_) | Self::Files | Self::Deletion(_) => &["GET"],
+            Self::Content(_) => &["GET", "HEAD"],
             Self::Uploads | Self::UploadAction(..) | Self::Downloads | Self::Download(_) => {
                 &["POST"]
             }
@@ -529,10 +527,11 @@ async fn respond_to_file_request(
     path: FilePath,
 ) -> Response<Body> {
     let open_to_browsers = path.route.open_to_browsers();
+    let part = ContentPart::of(&request);
     let mut reply = match process_file_request(context, request, path).await {
         Ok(None) => response(StatusCode::NO_CONTENT, String::new()),
         Ok(Some(FileReply::Json(status, body))) => response(status, body.to_string()),
-        Ok(Some(FileReply::Content(content, permit))) => content_response(content, permit),
+        Ok(Some(FileReply::Content(content, permit))) => content_response(content, permit, part),
         Err(refused) => response(
             refused.status,
             serde_json::json!({"error": refused.message}).to_string(),
@@ -541,10 +540,17 @@ async fn respond_to_file_request(
     if open_to_browsers {
         for (name, value) in [
             ("access-control-allow-origin", "*"),
-            ("access-control-allow-methods", "GET, POST, PUT, OPTIONS"),
+            (
+                "access-control-allow-methods",
+                "GET, HEAD, POST, PUT, OPTIONS",
+            ),
             (
                 "access-control-allow-headers",
-                "authorization, content-type",
+                "authorization, content-type, range",
+            ),
+            (
+                "access-control-expose-headers",
+                "accept-ranges, content-length, content-range",
             ),
             ("access-control-max-age", "86400"),
             ("vary", "origin"),
@@ -954,9 +960,78 @@ fn database_of(context: &Context, database: Option<&str>) -> FileResult<Arc<Data
     }
 }
 
-fn content_response(content: Content, permit: OwnedSemaphorePermit) -> Response<Body> {
+/// Which bytes of a file a content request asks for.
+enum ContentPart {
+    /// `HEAD`: the headers of the whole file.
+    Nothing,
+    Whole,
+    /// `bytes=first-last`, with the last byte or without.
+    From(u64, Option<u64>),
+    /// `bytes=-count`: the end of the file.
+    Last(u64),
+}
+
+impl ContentPart {
+    /// A player seeks with one range. Everything else gets the whole file, as RFC 9110
+    /// allows: several ranges, another unit, a range that cannot be read, and `If-Range`,
+    /// because a file has no validator that it could match.
+    fn of(request: &Request<Incoming>) -> Self {
+        if request.method() == Method::HEAD {
+            return Self::Nothing;
+        }
+        let mut ranges = request.headers().get_all(header::RANGE).iter();
+        match (ranges.next(), ranges.next()) {
+            (Some(range), None) if !request.headers().contains_key(header::IF_RANGE) => range
+                .to_str()
+                .ok()
+                .and_then(Self::parse)
+                .unwrap_or(Self::Whole),
+            _ => Self::Whole,
+        }
+    }
+
+    fn parse(range: &str) -> Option<Self> {
+        let number = |text: &str| {
+            (!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+                .then(|| text.parse::<u64>().unwrap_or(u64::MAX))
+        };
+        let (first, last) = range.strip_prefix("bytes=")?.trim().split_once('-')?;
+        if first.is_empty() {
+            return number(last).map(Self::Last);
+        }
+        let first = number(first)?;
+        if last.is_empty() {
+            return Some(Self::From(first, None));
+        }
+        let last = number(last)?;
+        (first <= last).then_some(Self::From(first, Some(last)))
+    }
+
+    /// The first byte and the number of bytes to send from a file of `size` bytes, or
+    /// `None` when the file has no byte of the range.
+    fn within(&self, size: u64) -> Option<(u64, u64)> {
+        match *self {
+            Self::Nothing | Self::Whole => Some((0, size)),
+            Self::From(first, _) if first >= size => None,
+            Self::From(first, last) => {
+                let last = last.unwrap_or(u64::MAX).min(size - 1);
+                Some((first, last - first + 1))
+            }
+            Self::Last(count) => {
+                let count = count.min(size);
+                (count > 0).then_some((size - count, count))
+            }
+        }
+    }
+}
+
+fn content_response(
+    content: Content,
+    permit: OwnedSemaphorePermit,
+    part: ContentPart,
+) -> Response<Body> {
     let Content {
-        file,
+        mut file,
         bytes,
         media_type,
         disposition,
@@ -965,23 +1040,52 @@ fn content_response(content: Content, permit: OwnedSemaphorePermit) -> Response<
         header::HeaderValue::from_str(text)
             .unwrap_or_else(|_| header::HeaderValue::from_static(otherwise))
     };
-    Response::builder()
-        .status(StatusCode::OK)
+    let Some((first, length)) = part.within(bytes) else {
+        return Response::builder()
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header(header::CONTENT_RANGE, format!("bytes */{bytes}"))
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CACHE_CONTROL, "no-store")
+            .header("x-content-type-options", "nosniff")
+            .body(Either::Left(Full::default()))
+            .expect("fixed HTTP response");
+    };
+    if first > 0 && std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(first)).is_err() {
+        return response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::json!({"error": "File could not be read"}).to_string(),
+        );
+    }
+    let mut reply = Response::builder();
+    reply = match part {
+        ContentPart::From(..) | ContentPart::Last(_) => {
+            reply.status(StatusCode::PARTIAL_CONTENT).header(
+                header::CONTENT_RANGE,
+                format!("bytes {first}-{}/{bytes}", first + length - 1),
+            )
+        }
+        ContentPart::Nothing | ContentPart::Whole => reply.status(StatusCode::OK),
+    };
+    reply
         .header(
             header::CONTENT_TYPE,
             header_value(&media_type, "application/octet-stream"),
         )
-        .header(header::CONTENT_LENGTH, bytes)
+        .header(header::CONTENT_LENGTH, length)
+        .header(header::ACCEPT_RANGES, "bytes")
         .header(
             header::CONTENT_DISPOSITION,
             header_value(&disposition, "attachment"),
         )
         .header(header::CACHE_CONTROL, "no-store")
         .header("x-content-type-options", "nosniff")
-        .body(Either::Right(FileBody {
-            chunks: file_chunks(file, permit),
-            remaining: bytes,
-        }))
+        .body(match part {
+            ContentPart::Nothing => Either::Left(Full::default()),
+            _ => Either::Right(FileBody {
+                chunks: file_chunks(file.take(length), permit),
+                remaining: length,
+            }),
+        })
         .expect("fixed HTTP response")
 }
 
@@ -1423,7 +1527,7 @@ fn file_response(download: FileDownload, permit: OwnedSemaphorePermit) -> Respon
 
 /// Reads a file in chunks on a blocking thread, which keeps `permit` until it ends.
 fn file_chunks(
-    mut file: File,
+    mut file: impl Read + Send + 'static,
     permit: OwnedSemaphorePermit,
 ) -> mpsc::Receiver<std::io::Result<Bytes>> {
     let (sender, chunks) = mpsc::channel(4);

@@ -276,6 +276,96 @@ fn files_folder(folder: &Path) -> PathBuf {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_download_url_answers_one_byte_range_and_a_head_request() {
+    let folder = tempfile::tempdir().unwrap();
+    let server = Server::database(folder.path()).await;
+    let bytes = pattern(3 * MIB + 17);
+    let file = server
+        .upload("film.mp4", &bytes, json!({"mediaType": "video/mp4"}))
+        .await;
+    let (_, download) = server
+        .call(
+            "POST",
+            &format!("/files/{}/download", file["id"].as_str().unwrap()),
+            json!({"disposition": "inline"}),
+        )
+        .await;
+    let link = download["url"].as_str().unwrap();
+    let size = bytes.len();
+    let last = size - 1;
+    for (range, first, end) in [
+        ("bytes=0-", 0, last),
+        ("bytes=0-0", 0, 0),
+        ("bytes=1048570-1048580", 1_048_570, 1_048_580),
+        ("bytes=3145000-99999999999999999999999", 3_145_000, last),
+        ("bytes=-10", size - 10, last),
+        ("bytes=-99999999", 0, last),
+    ] {
+        let part = server
+            .send("GET", link, &format!("{PAGE}Range: {range}\r\n"), b"")
+            .await;
+        assert_eq!(part.status, 206, "{range}");
+        assert!(part.body == bytes[first..=end], "{range}");
+        assert_eq!(
+            part.header("content-range"),
+            Some(format!("bytes {first}-{end}/{size}").as_str())
+        );
+        assert_eq!(
+            part.header("content-length"),
+            Some((end - first + 1).to_string().as_str())
+        );
+        assert_eq!(part.header("content-type"), Some("video/mp4"));
+        assert_eq!(
+            part.header("access-control-expose-headers"),
+            Some("accept-ranges, content-length, content-range")
+        );
+    }
+    for range in [format!("bytes={size}-"), "bytes=-0".into()] {
+        let refused = server
+            .send("GET", link, &format!("Range: {range}\r\n"), b"")
+            .await;
+        assert_eq!(refused.status, 416, "{range}");
+        assert_eq!(
+            refused.header("content-range"),
+            Some(format!("bytes */{size}").as_str())
+        );
+        assert!(refused.body.is_empty());
+    }
+    // Everything a server may ignore gets the whole file.
+    for headers in [
+        "Range: bytes=5-1\r\n",
+        "Range: bytes=0-1,4-5\r\n",
+        "Range: bytes=+1-2\r\n",
+        "Range: lines=0-1\r\n",
+        "Range: bytes=0-1\r\nIf-Range: \"tag\"\r\n",
+        "",
+    ] {
+        let whole = server.send("GET", link, headers, b"").await;
+        assert_eq!(whole.status, 200, "{headers}");
+        assert!(whole.body == bytes, "{headers}");
+        assert_eq!(whole.header("accept-ranges"), Some("bytes"));
+        assert_eq!(whole.header("content-range"), None);
+    }
+    let head = server.send("HEAD", link, "Range: bytes=0-1\r\n", b"").await;
+    assert_eq!(head.status, 200);
+    assert_eq!(
+        head.header("content-length"),
+        Some(size.to_string().as_str())
+    );
+    assert_eq!(head.header("accept-ranges"), Some("bytes"));
+    assert!(head.body.is_empty());
+    // The signature is still the whole authority.
+    let forged = link.replace("signature=", "signature=0");
+    for method in ["GET", "HEAD"] {
+        let refused = server
+            .send(method, &forged, "Range: bytes=0-1\r\n", b"")
+            .await;
+        assert_eq!(refused.status, 403);
+    }
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_page_uploads_two_parts_with_the_session_token_and_the_file_downloads_again() {
     let folder = tempfile::tempdir().unwrap();
     let server = Server::database(folder.path()).await;
@@ -975,11 +1065,11 @@ async fn a_browser_reaches_only_the_upload_session_and_signed_routes() {
         assert_eq!(allowed.header("access-control-allow-origin"), Some("*"));
         assert_eq!(
             allowed.header("access-control-allow-methods"),
-            Some("GET, POST, PUT, OPTIONS")
+            Some("GET, HEAD, POST, PUT, OPTIONS")
         );
         assert_eq!(
             allowed.header("access-control-allow-headers"),
-            Some("authorization, content-type")
+            Some("authorization, content-type, range")
         );
     }
     let with_cookie = format!("{preflight}Cookie: a=b\r\n");

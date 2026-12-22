@@ -343,6 +343,100 @@ fn independent_connections_publish_a_complete_sequence() {
     assert_eq!(service.info().unwrap_err().code, "RDB_CLOSED");
 }
 
+/// Two requests that change one row both commit, one after the other. A conflict that
+/// reached the client would also take a sequence position for its receipt.
+#[test]
+fn writes_of_one_row_wait_for_each_other() {
+    const WRITERS: u64 = 4;
+    const ROUNDS: u64 = 25;
+    let directory = tempfile::tempdir().unwrap();
+    let service = Arc::new(DatabaseService::create(&directory.path().join("app.romedb")).unwrap());
+    let setup = query(
+        &service,
+        "setup",
+        &["CREATE TABLE settings (key TEXT PRIMARY KEY, saves INTEGER)"],
+    );
+    assert!(setup["error"].is_null(), "{setup}");
+    let barrier = Arc::new(Barrier::new(WRITERS as usize));
+    let threads: Vec<_> = (0..WRITERS)
+        .map(|writer| {
+            let service = service.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                for round in 0..ROUNDS {
+                    barrier.wait();
+                    let response = query(
+                        &service,
+                        &format!("save_{writer}_{round}"),
+                        &["INSERT INTO settings VALUES ('title',1) ON CONFLICT (key) DO UPDATE SET saves = saves + 1"],
+                    );
+                    assert!(response["error"].is_null(), "{response}");
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    assert_eq!(
+        read(&service, "SELECT saves FROM settings")["results"][0]["rows"][0][0]["value"],
+        (WRITERS * ROUNDS).to_string()
+    );
+    assert_eq!(
+        service.info().unwrap()["sequence"],
+        1 + WRITERS * ROUNDS,
+        "each save is one publication and no failure was published"
+    );
+}
+
+/// A short write waits for a long one that already holds the row, and does not make it
+/// run again.
+#[test]
+fn a_write_waits_for_a_long_write_that_holds_its_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = Arc::new(DatabaseService::create(&directory.path().join("app.romedb")).unwrap());
+    let setup = query(
+        &service,
+        "setup",
+        &[
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, value TEXT)",
+            "INSERT INTO items VALUES (1,'')",
+        ],
+    );
+    assert!(setup["error"].is_null(), "{setup}");
+    let slow = {
+        let service = service.clone();
+        std::thread::spawn(move || {
+            query(
+                &service,
+                "slow",
+                &[
+                    "UPDATE items SET value = value || 'slow ' WHERE id = 1",
+                    "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<10000) SELECT count(*) FROM n",
+                ],
+            )
+        })
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    let short = query(
+        &service,
+        "short",
+        &["UPDATE items SET value = value || 'short ' WHERE id = 1"],
+    );
+    let slow = slow.join().unwrap();
+    assert!(slow["error"].is_null(), "{slow}");
+    assert!(short["error"].is_null(), "{short}");
+    assert_eq!(service.info().unwrap()["sequence"], 3);
+    let value = read(&service, "SELECT value FROM items")["results"][0]["rows"][0][0]["value"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        value == "slow short " || value == "short slow ",
+        "both changes are in the row: {value}"
+    );
+}
+
 #[test]
 fn an_evicted_receipt_cannot_execute_an_old_request_again() {
     let directory = tempfile::tempdir().unwrap();

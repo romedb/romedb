@@ -424,6 +424,11 @@ the matching ID and a sequence strictly above `afterSequence`, at most 64 positi
 ahead. Remember the maximum confirmed sequence; out-of-order responses cannot move
 the client backwards.
 
+Two write requests that change the same row at the same time both commit, one after
+the other: the second waits for the first and then runs on its result. It waits for at
+most five seconds, and only then answers `RDB_WRITE_CONFLICT`. While it waits it holds
+its place among the running requests, and nothing is published for it.
+
 ## Durable replay and unknown outcomes
 
 Retain the latest 64 published request receipts. Store the exact request identity,

@@ -72,7 +72,7 @@ error is `{"error": "text"}`.
 | `GET /files/{id}/deletion` | service token | the deletion of a file deleted since the server started |
 | `POST /files/{id}/download` | service token | `{url, expiresAt}` |
 | `POST /files/downloads` | service token | `{downloads}` for 1 to 100 files |
-| `GET /files/{id}/content?...&signature=...` | none, the URL is signed | the bytes |
+| `GET`, `HEAD /files/{id}/content?...&signature=...` | none, the URL is signed | the bytes; the headers |
 | `GET /v1/database/files/usage` | service token | stored bytes and counts |
 | `GET /v1/organizations/{org}/files/usage` | service token | the same for all databases of a directory |
 
@@ -86,6 +86,10 @@ stored bytes have another checksum, the upload is rejected and its bytes are rem
 A download URL points back at this server. It sends the file's media type and a
 `content-disposition` header with the file's name. `inline` is allowed only for images,
 PDF, plain text, audio and video; every other type downloads as an attachment.
+
+A download URL answers one byte range, so a player can seek in a video: `Range:
+bytes=0-1023`, `bytes=1024-` or `bytes=-1024` gets 206 with `content-range`, and a range
+past the end gets 416. Several ranges, or a range with `If-Range`, get the whole file.
 
 ## What differs from Cloud
 
@@ -124,11 +128,12 @@ A page of another origin, such as an application on `http://localhost:5173`, may
 - the status, part URLs, completion and abort of one upload, with that upload's session
   token in the `Authorization` header;
 - the signed part URLs, with `PUT`;
-- the signed download URLs, with `GET`, also from an `<img>` or a link.
+- the signed download URLs, with `GET` and `HEAD`, also from an `<img>`, a `<video>` or a
+  link.
 
 These routes reply to `OPTIONS` with 204 and send `access-control-allow-origin: *`,
-`access-control-allow-methods: GET, POST, PUT, OPTIONS` and
-`access-control-allow-headers: authorization, content-type`.
+`access-control-allow-methods: GET, HEAD, POST, PUT, OPTIONS` and
+`access-control-allow-headers: authorization, content-type, range`.
 
 No file route reads a cookie. The routes that take a token refuse a request that has
 one. The two signed URLs accept it and ignore it: a browser sends the cookies of a host
