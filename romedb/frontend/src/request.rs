@@ -60,7 +60,17 @@ impl RequestBudget {
 }
 
 impl Connection {
+    /// The whole request runs on one grown stack, so its statements do not each
+    /// map and unmap their own.
     pub fn execute_atomic_request(
+        &self,
+        body: &str,
+        token: &crate::CancellationToken,
+    ) -> Result<String> {
+        crate::parser_stack(|| self.execute_atomic_request_on_stack(body, token))
+    }
+
+    fn execute_atomic_request_on_stack(
         &self,
         body: &str,
         token: &crate::CancellationToken,
