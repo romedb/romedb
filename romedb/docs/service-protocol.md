@@ -42,6 +42,33 @@ protected token on restart. Reject insecure token files, symlinks and accidental
 replacement of existing credentials. Require an explicit token-file override for
 managed credentials. Never put a token in a URL or ordinary log.
 
+## Running in the background
+
+```sh
+romedb serve app.romedb --create --daemon
+romedb serve app.romedb --port 4400 --daemon
+romedb serve app.romedb --remove-daemon
+```
+
+On Linux with systemd, `--daemon` writes a unit for this command, enables it, starts it,
+and returns when the port answers. It works with one database and with `--directory`.
+The service is named `romedb-` and the file name without its extension, or the value of
+`--name`. Repeating the command replaces its own unit, for example with another port. A
+unit that serves another database, or that this command did not write, is never replaced.
+
+- Without root it is a user service in `~/.config/systemd/user`. The command also asks
+  for lingering, so that the service runs without a login, and prints the command to
+  enter when the system wants a password for that.
+- With root it is a system service in `/etc/systemd/system`. It runs as the owner of the
+  folder that holds the database. A folder that belongs to root is refused.
+
+Before a unit is written, the server starts once with `--check` as the account of the
+service: it opens the port, the file and the token, prints the addresses and stops. If
+that or the start fails, the earlier service continues and no new one is left behind.
+`--remove-daemon` stops the service and deletes the unit. It keeps the database, its log
+and the token file. A service keeps running the old program after an update of the
+`romedb` command until it is restarted.
+
 ## Directory of databases
 
 ```sh
