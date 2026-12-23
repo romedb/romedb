@@ -1,5 +1,6 @@
 //! Embedded RomeDB frontend over the pinned Turso engine.
 mod ann;
+mod ann_distance;
 mod array_predicate;
 mod budget;
 mod bundled;
@@ -37,6 +38,7 @@ mod guard;
 mod integrity;
 pub use integrity::{IntegrityLimits, IntegrityReport};
 mod interrupt;
+mod kept_statements;
 mod wal_replication;
 mod wire_json;
 pub use wal_replication::WalPosition;
@@ -454,6 +456,7 @@ impl Database {
             ann_cache: Default::default(),
             work_meter: Default::default(),
             cancellation: Default::default(),
+            kept_statements: Default::default(),
             meter_catalog_reads: Default::default(),
             meter_schema_changes: Default::default(),
             host_access: Default::default(),
@@ -591,6 +594,7 @@ pub struct Connection {
     ann_cache: std::sync::Mutex<Option<ann::Cache>>,
     work_meter: std::sync::Mutex<Option<Arc<turso_core::execution_meter::ExecutionMeter>>>,
     cancellation: std::sync::Mutex<Option<Arc<interrupt::ActiveCancellation>>>,
+    kept_statements: kept_statements::KeptStatements,
     meter_catalog_reads: std::sync::atomic::AtomicBool,
     meter_schema_changes: std::sync::atomic::AtomicBool,
     host_access: std::sync::atomic::AtomicBool,
@@ -646,17 +650,25 @@ impl Connection {
     }
 
     fn prepare(&self, sql: impl AsRef<str>) -> turso_core::Result<turso_core::Statement> {
+        let sql = sql.as_ref();
+        self.interrupt_if_cancelled()?;
+        if !kept_statements::keeps_compiled_statements(sql) {
+            self.kept_statements.clear();
+        }
         parser_stack(|| self.engine.prepare(sql))
     }
 
     fn run(&self, sql: &str, params: &[EngineValue]) -> Result<Vec<Vec<EngineValue>>> {
-        let mut statement = self.prepare(sql)?;
-        for (i, value) in params.iter().enumerate() {
-            statement.bind_at(
-                NonZeroUsize::new(i + 1).expect("one-based parameter"),
-                value.clone(),
-            )?;
-        }
+        self.with_kept_statement(sql, params, |statement| {
+            self.run_internal_statement(sql, statement)
+        })
+    }
+
+    fn run_internal_statement(
+        &self,
+        sql: &str,
+        statement: &mut turso_core::Statement,
+    ) -> Result<Vec<Vec<EngineValue>>> {
         // Managed schema changes emit trusted CREATE/DROP statements for physical
         // storage/indexes. Charge their schema/VM work, never logical mutations.
         if self
@@ -664,7 +676,7 @@ impl Connection {
             .load(std::sync::atomic::Ordering::Relaxed)
             && (sql.starts_with("CREATE ") || sql.starts_with("DROP "))
         {
-            return self.meter_schema_statement(&mut statement, collect_rows);
+            return self.meter_schema_statement(statement, collect_rows);
         }
         // INFO opts catalog reads into its infrastructure meter. Transaction
         // setup/cleanup must remain outside the exhausted execution budget.
@@ -673,9 +685,9 @@ impl Connection {
             .load(std::sync::atomic::Ordering::Relaxed)
             && (sql.starts_with("SELECT ") || sql.starts_with("PRAGMA "))
         {
-            self.meter_statement(&mut statement, collect_rows)
+            self.meter_statement(statement, collect_rows)
         } else {
-            collect_rows(&mut statement)
+            collect_rows(statement)
         }
     }
     fn atomic<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -709,6 +721,7 @@ impl Connection {
         f: impl FnOnce() -> Result<T>,
         rollback_on_error: impl FnOnce(&Error) -> bool,
     ) -> Result<T> {
+        let _kept = self.kept_statements.enter();
         // A failed inner SAVEPOINT may already exist when interruption is
         // reported. Unique names let outer cleanup roll back its own frame.
         let id = self

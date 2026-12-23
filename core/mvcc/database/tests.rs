@@ -23363,3 +23363,41 @@ fn log_bytes_and_log_growth(
     conn.set_execution_meter(None).unwrap();
     (meter.snapshot().log_bytes, log_size() - before)
 }
+
+/// Reading a short column of a row whose last column is large must not read the
+/// large one from the database file.
+#[test]
+fn short_columns_of_a_wide_row_are_read_without_its_overflow_pages() {
+    const BLOB_BYTES: usize = 1 << 20;
+    let mut db = MvccTestDbNoConn::new_with_random_db();
+    {
+        let conn = db.connect();
+        conn.execute("CREATE TABLE state(slot INTEGER PRIMARY KEY, name TEXT, graph BLOB, digest)")
+            .unwrap();
+        conn.execute(format!(
+            "INSERT INTO state VALUES (1, 'first', zeroblob({BLOB_BYTES}), 'end')"
+        ))
+        .unwrap();
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        conn.close().unwrap();
+    }
+    db.restart();
+    let conn = db.connect();
+    let pager = conn.pager.load().clone();
+    let pages_read = || {
+        (1..=BLOB_BYTES / 4096 + 32)
+            .filter(|page| pager.cache_get(*page).unwrap().is_some())
+            .count()
+    };
+    let rows = get_rows(&conn, "SELECT name FROM state WHERE slot = 1");
+    assert_eq!(rows[0][0].to_string(), "first");
+    assert!(pages_read() < 32, "read {} pages", pages_read());
+
+    // Columns that are not on the page still come from the whole row.
+    let rows = get_rows(
+        &conn,
+        "SELECT digest, length(graph), name FROM state WHERE slot = 1",
+    );
+    let row = rows[0].iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert_eq!(row, ["end", &BLOB_BYTES.to_string(), "first"]);
+}

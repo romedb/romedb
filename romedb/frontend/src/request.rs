@@ -60,7 +60,17 @@ impl RequestBudget {
 }
 
 impl Connection {
+    /// The whole request runs on one grown stack, so its statements do not each
+    /// map and unmap their own.
     pub fn execute_atomic_request(
+        &self,
+        body: &str,
+        token: &crate::CancellationToken,
+    ) -> Result<String> {
+        crate::parser_stack(|| self.execute_atomic_request_on_stack(body, token))
+    }
+
+    fn execute_atomic_request_on_stack(
         &self,
         body: &str,
         token: &crate::CancellationToken,
@@ -73,6 +83,24 @@ impl Connection {
                 "managed atomic requests require an idle connection".into(),
             ));
         }
+        let results_ready = std::cell::Cell::new(false);
+        let outcome = self.execute_request_in_savepoint(body, token, &results_ready);
+        match outcome {
+            Err(error) if results_ready.get() => Err(Error::Storage(format!(
+                "atomic request publication was not confirmed: {error}"
+            ))),
+            outcome => outcome,
+        }
+    }
+
+    /// `results_ready` is set once every statement has succeeded. In autocommit an
+    /// error after that point comes from the commit.
+    fn execute_request_in_savepoint(
+        &self,
+        body: &str,
+        token: &crate::CancellationToken,
+        results_ready: &std::cell::Cell<bool>,
+    ) -> Result<String> {
         let request: AtomicRequest = crate::decode_wire_json(body)?;
         let statements =
             crate::request_wire::prepare_statements(&request.statements, request.read_only)?;
@@ -82,8 +110,7 @@ impl Connection {
             limits.row_mutations.unwrap_or(100_000),
             limits.vm_steps.unwrap_or(10_000_000),
         )?;
-        let results_ready = std::cell::Cell::new(false);
-        let outcome = self.with_cancellation(token, || {
+        self.with_cancellation(token, || {
             self.atomic(|| {
                 let results = self.execute_request_statements(&statements, &mut budget, token)?;
                 let response = serde_json::to_string(&serde_json::json!({
@@ -92,12 +119,68 @@ impl Connection {
                 results_ready.set(true);
                 Ok(response)
             })
+        })
+    }
+
+    /// Run several write requests in one transaction, so that one commit makes all
+    /// of them durable. Each request keeps its own savepoint, limits and outcome,
+    /// and sees the requests before it, as if they had run one after another.
+    ///
+    /// `None` means that nothing was applied and the caller must run the requests
+    /// one at a time: one of them changes the schema, or one failed in a way that
+    /// ended the shared transaction. An error means that the shared commit was not
+    /// confirmed, so the outcome of every request is unknown.
+    pub fn execute_atomic_requests(
+        &self,
+        requests: &[(String, crate::CancellationToken)],
+    ) -> Result<Option<Vec<Result<String>>>> {
+        crate::parser_stack(|| self.execute_atomic_requests_on_stack(requests))
+    }
+
+    fn execute_atomic_requests_on_stack(
+        &self,
+        requests: &[(String, crate::CancellationToken)],
+    ) -> Result<Option<Vec<Result<String>>>> {
+        if self.transaction_state() != crate::TransactionState::Autocommit
+            || !requests.iter().all(|(body, _)| only_changes_rows(body))
+        {
+            return Ok(None);
+        }
+        let ready_to_commit = std::cell::Cell::new(false);
+        let outcome = self.atomic(|| {
+            let mut outcomes = Vec::with_capacity(requests.len());
+            for (body, token) in requests {
+                let outcome = self.execute_request_in_savepoint(body, token, &Default::default());
+                let undone_alone = self.transaction_state() == crate::TransactionState::Active
+                    && !outcome
+                        .as_ref()
+                        .is_err_and(|error| matches!(error.code(), "RDB_STORAGE" | "RDB_ROLLBACK"));
+                if !undone_alone {
+                    return Err(Error::Unsupported(
+                        "a request ended the shared transaction".into(),
+                    ));
+                }
+                outcomes.push(outcome);
+            }
+            ready_to_commit.set(true);
+            Ok(outcomes)
         });
         match outcome {
-            Err(error) if results_ready.get() => Err(Error::Storage(format!(
-                "atomic request publication was not confirmed: {error}"
+            Ok(outcomes) => Ok(Some(outcomes)),
+            // A deferred foreign key is checked before anything is stored. Alone, only
+            // the request that broke it fails.
+            Err(error)
+                if error.code() == "RDB_CONSTRAINT"
+                    && self.transaction_state() == crate::TransactionState::Autocommit =>
+            {
+                Ok(None)
+            }
+            Err(error) if ready_to_commit.get() => Err(Error::Storage(format!(
+                "publication of {} requests was not confirmed: {error}",
+                requests.len()
             ))),
-            outcome => outcome,
+            Err(_) if self.transaction_state() == crate::TransactionState::Autocommit => Ok(None),
+            Err(error) => Err(error),
         }
     }
 
@@ -288,6 +371,22 @@ struct AtomicRequest {
     read_only: bool,
     #[serde(default)]
     work_limits: Option<crate::RequestWorkLimits>,
+}
+
+/// Whether every statement of a request reads or writes rows. A body that cannot be
+/// read counts as one: it fails on its own without touching the database.
+fn only_changes_rows(body: &str) -> bool {
+    let Ok(request) = crate::decode_wire_json::<AtomicRequest>(body) else {
+        return true;
+    };
+    request.statements.iter().all(|statement| {
+        !matches!(
+            classify(&statement.sql),
+            Ok(RequestStatementKind::Schema
+                | RequestStatementKind::Info
+                | RequestStatementKind::Explain)
+        )
+    })
 }
 
 fn classify(sql: &str) -> Result<RequestStatementKind> {

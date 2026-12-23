@@ -802,6 +802,13 @@ pub trait CursorTrait: Any + Send + Sync {
             IOResult::IO(io) => IOResult::IO(io),
         })
     }
+    /// Like `record_payload`, for a caller that decodes only the first `columns`
+    /// columns. The slice may end after them, so a row whose wanted columns are
+    /// on its page is read without its overflow pages.
+    fn record_payload_columns(&mut self, columns: usize) -> IOResultOr<Option<&[u8]>> {
+        let _ = columns;
+        self.record_payload()
+    }
     /// Move the cursor based on the key and the type of operation (op).
     fn seek(&mut self, key: SeekKey<'_>, op: SeekOp) -> IOResultOr<SeekResult>;
     /// Seek using registers directly without serializing them into an ImmutableRecord first.
@@ -6940,10 +6947,14 @@ impl CursorTrait for BTreeCursor {
         Ok(IOResult::Done(self.reusable_immutable_record.as_ref()))
     }
 
-    #[inline(always)]
     fn record_payload(&mut self) -> IOResultOr<Option<&[u8]>> {
+        self.record_payload_columns(usize::MAX)
+    }
+
+    #[inline(always)]
+    fn record_payload_columns(&mut self, columns: usize) -> IOResultOr<Option<&[u8]>> {
         if self.needs_restore() {
-            return restore_record_payload(self);
+            return restore_record_payload(self, columns);
         }
         if self.null_flag || !self.has_record() {
             return Ok(IOResult::Done(None));
@@ -6974,12 +6985,15 @@ impl CursorTrait for BTreeCursor {
             };
             return Ok(IOResult::Done(Some(payload)));
         }
-        return self.record_payload_general();
+        return self.record_payload_general(columns);
 
         #[inline(never)]
-        fn restore_record_payload(cursor: &mut BTreeCursor) -> IOResultOr<Option<&[u8]>> {
+        fn restore_record_payload(
+            cursor: &mut BTreeCursor,
+            columns: usize,
+        ) -> IOResultOr<Option<&[u8]>> {
             return_if_io!(cursor.restore_context());
-            cursor.record_payload()
+            cursor.record_payload_columns(columns)
         }
     }
 
@@ -7895,7 +7909,7 @@ impl CursorTrait for BTreeCursor {
 
 impl BTreeCursor {
     #[inline(never)]
-    fn record_payload_general(&mut self) -> IOResultOr<Option<&[u8]>> {
+    fn record_payload_general(&mut self, columns: usize) -> IOResultOr<Option<&[u8]>> {
         let page = self.stack.top_ref();
         let contents = page.get_contents();
         let cell_idx = self.stack.current_cell_index();
@@ -7906,6 +7920,9 @@ impl BTreeCursor {
                 start: payload_start as u32,
                 size: payload.len() as u32,
             };
+            return Ok(IOResult::Done(Some(payload)));
+        }
+        if Self::leading_columns_in_local_payload(payload, columns) == columns {
             return Ok(IOResult::Done(Some(payload)));
         }
         let record = return_if_io!(self.record());

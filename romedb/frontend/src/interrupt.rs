@@ -33,6 +33,12 @@ impl CancellationToken {
     }
 }
 
+/// VM instructions between two looks at the cancellation tokens. Looking reads
+/// the clock when a token has a deadline, which costs more than a typical
+/// instruction. Statements shorter than this are covered by the look that
+/// happens before each statement is compiled or reused.
+const CHECK_INTERVAL: u64 = 32;
+
 pub(crate) struct ActiveCancellation {
     tokens: Vec<CancellationToken>,
     delivered: Arc<AtomicBool>,
@@ -41,7 +47,10 @@ pub(crate) struct ActiveCancellation {
 impl ActiveCancellation {
     fn install(self: &Arc<Self>, connection: &turso_core::Connection) {
         let active = self.clone();
-        connection.set_progress_handler(1, Some(Box::new(move || active.interrupt_requested())));
+        connection.set_progress_handler(
+            CHECK_INTERVAL,
+            Some(Box::new(move || active.interrupt_requested())),
+        );
     }
     fn interrupt_requested(&self) -> bool {
         self.suspended.load(Ordering::SeqCst) == 0
@@ -190,13 +199,17 @@ impl Connection {
     }
 
     pub(crate) fn check_cancellation(&self) -> Result<()> {
+        Ok(self.interrupt_if_cancelled()?)
+    }
+
+    pub(crate) fn interrupt_if_cancelled(&self) -> turso_core::Result<()> {
         let active = self
             .cancellation
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if active.is_some_and(|active| active.interrupt_requested()) {
-            Err(crate::Error::Engine(turso_core::LimboError::Interrupt))
+            Err(turso_core::LimboError::Interrupt)
         } else {
             Ok(())
         }
@@ -385,6 +398,37 @@ mod tests {
     }
 
     #[test]
+    fn a_run_of_short_statements_and_one_long_statement_both_stop() {
+        let db = Database::open(":memory:").unwrap();
+        let c = db.connect().unwrap();
+        let token = CancellationToken::new();
+        let mut ran = 0;
+        let error = c
+            .with_cancellation(&token, || loop {
+                c.run("SELECT 1", &[])?;
+                ran += 1;
+                if ran == 3 {
+                    token.cancel();
+                }
+                assert!(ran < 100);
+            })
+            .map(|(): ()| ())
+            .unwrap_err();
+        assert_eq!((error.code(), ran), ("RDB_CANCELLED", 3));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(20);
+        let error = c
+            .execute_cancellable(
+                "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT sum(x) FROM n",
+                &Parameters::new(),
+                &CancellationToken::with_deadline(deadline),
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "RDB_CANCELLED");
+        assert!(deadline.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
     fn cancellation_tokens_reject_before_writes_and_do_not_cancel_later_work() {
         let db = Database::open(":memory:").unwrap();
         let c = db.connect().unwrap();
@@ -539,7 +583,8 @@ mod tests {
                         crate::TransactionState::Autocommit
                     }
                 );
-                assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+                // The third row can still run: a statement this short stops at its end.
+                assert!((2..=3).contains(&CALLS.load(Ordering::SeqCst)));
                 assert_eq!(q(&c, "SELECT id,n FROM target").rows, prior);
                 assert_eq!(
                     c.check_collection_integrity("target", Default::default())

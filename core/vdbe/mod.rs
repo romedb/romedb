@@ -2468,6 +2468,12 @@ impl Program {
                         Insn::ResultRow { .. } => step_inline!(execute::op_result_row),
                         Insn::Column { .. } => step_inline!(execute::op_column),
                         Insn::ColumnRange { .. } => step_inline!(execute::op_column_range),
+                        Insn::Halt { .. } => {
+                            if let Some(result) = program.check_before_halt(state, pager) {
+                                return result;
+                            }
+                            execute::op_halt(program, state, insn, pager)
+                        }
                         Insn::RowId { .. } => step_inline!(execute::op_row_id),
                         Insn::Prev { .. } => step_inline!(execute::op_prev),
                         Insn::Eq { .. } => step_inline!(execute::op_eq),
@@ -2658,6 +2664,29 @@ impl Program {
             return None;
         }
         self.periodic_interrupt_checks(state, pager)
+    }
+
+    /// Consult the progress handler for the instructions that ran since it was
+    /// last consulted. A statement shorter than the handler's interval, or one
+    /// whose last instructions were slow, then still stops before it commits.
+    #[inline(never)]
+    fn check_before_halt(
+        &self,
+        state: &mut ProgramState,
+        pager: &Arc<Pager>,
+    ) -> Option<ProgramStep> {
+        let progress_ops = self.connection.progress_ops();
+        if progress_ops == 0
+            || state.halt_in_progress
+            || state.check_countdown == state.check_interval
+            || !self
+                .connection
+                .should_interrupt_for_progress(0, progress_ops)
+        {
+            return None;
+        }
+        state.interrupt();
+        self.interrupted_during_step(state, pager)
     }
 
     #[inline(never)]

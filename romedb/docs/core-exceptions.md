@@ -7,6 +7,70 @@ below tracks upstream replacement candidates; no patch is removed from the
 existing pinned engine merely because a newer upstream revision contains a fix.
 No automatic removal or periodic monitoring is configured.
 
+## Change counters can be reset (2026-12-23)
+
+`Connection::reset_change_counters` in `core/connection.rs` is an addition. It makes
+`last_insert_rowid()`, `changes()` and `total_changes()` read as on a new connection.
+`romedb serve` keeps its request connections open between requests and calls it before
+each one, so that a request cannot read the counters of the request before it.
+
+Keep this exception while a RomeDB host shares a connection between callers. The
+regression is `requests_reuse_a_connection_that_keeps_nothing_of_the_request_before` in
+`romedb/service/src/lib.rs`.
+
+## The progress handler is consulted before a statement ends (2026-12-23)
+
+RomeDB checks its cancellation tokens in the progress handler. It asked for the handler at
+every instruction, so that a statement of a few instructions also stops, and each check
+reads the clock. That took 27% of a `GROUP BY` over documents and 43% over typed rows.
+RomeDB now asks for it every 32 instructions.
+
+`Program::check_before_halt` in `core/vdbe/mod.rs` consults the handler once more when a
+statement reaches `Halt` and instructions ran since the last time. Without it a statement
+shorter than the interval, or one whose last instruction was slow, commits after its
+deadline. A handler with an interval of 1 is called as before.
+
+Keep this exception while RomeDB cancels through the progress handler with an interval
+above 1. The regressions are the RomeDB tests
+`expiry_after_mutation_restores_native_and_collection_writes_and_indexes` (a native
+function that outlives its deadline in a one-row write) and
+`cancellation_tokens_interrupt_sources_and_preserve_retry_and_transaction_state`.
+
+## Column reads stop at the page when they can (2026-12-23)
+
+The column instructions read a row through `CursorTrait::record_payload`, which reads
+every overflow page of the row, also for a column that lies in front of the large one.
+A vector index keeps its graph as one BLOB beside a short generation token, and every
+search reads the token. With 4,000 vectors of 384 components that read took a third of
+the search, and it grows with the index.
+
+`CursorTrait::record_payload_columns` takes the number of leading columns that the caller
+decodes. `BTreeCursor` returns the part of the row on its page when those columns lie
+whole in it, and reads the whole row otherwise. The MVCC cursor asks its B-tree cursor
+when the row is there. The payload that is returned can end after the wanted columns, so
+only `op_column` and `op_column_range` use it.
+
+Keep this exception until upstream reads a leading column without the overflow pages. The
+regression is `short_columns_of_a_wide_row_are_read_without_its_overflow_pages` in
+`core/mvcc/database/tests.rs`: a TEXT column in front of a 1 MiB BLOB is read with fewer
+than 32 pages, and a column after the BLOB still reads the whole row.
+
+## Small ephemeral tables stay in memory (2026-12-23)
+
+`op_open_ephemeral` in `core/vdbe/execute.rs` makes a directory and a file on disk for
+every ephemeral table, and removes both when the statement ends. The table writes its
+first page at once, and the rest of a small table stays in its page cache, so most of
+these files never hold more than one page. A `RELATE` runs `UPDATE ... RETURNING` once
+for each endpoint, and `RETURNING` uses an ephemeral table. In a profile of 250 edges in
+one commit, making and removing these directories took 44% of the time.
+
+`TempFile::in_memory_while_small` in `core/io/mod.rs` keeps the content in memory up to
+64 KiB and then moves it to a file made as before. `temp_store`, sorters and hash tables
+are unchanged. Nothing about durable files changes.
+
+Keep this exception until upstream opens an ephemeral table without a file. The
+regression is `a_temporary_file_moves_to_disk_only_when_it_is_large` in `core/io/mod.rs`.
+
 ## Index seeks compare the columns on the page first (2026-12-18)
 
 `indexbtree_move_to_inner` and `indexbtree_seek_impl` in `core/storage/btree.rs` compare
