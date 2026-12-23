@@ -375,3 +375,39 @@ fn cli_serves_a_directory_with_one_token_and_refuses_a_second_directory_owner() 
         .contains("another romedb serve owns this directory"));
     stop(&mut server);
 }
+
+#[test]
+fn check_starts_everything_once_and_stops() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("app.romedb");
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+        .to_string();
+    let check = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_romedb"))
+            .arg("serve")
+            .arg(&path)
+            .args(["--port", &port, "--check"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    assert!(!check(&[]).status.success(), "a missing file is not made");
+    let made = check(&["--create"]);
+    assert!(made.status.success());
+    let text = String::from_utf8(made.stdout).unwrap();
+    assert!(text.contains(&format!(
+        "Database URL: http://127.0.0.1:{port}/v1/database"
+    )));
+    assert!(folder.path().join("app.romedb.token").is_file());
+    assert!(check(&[]).status.success());
+    let _taken = TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
+    let busy = check(&[]);
+    assert!(!busy.status.success());
+    assert!(String::from_utf8_lossy(&busy.stderr).contains(&format!("port {port} is in use")));
+    assert!(!check(&["--daemon"]).status.success());
+    assert!(!check(&["--name", "app"]).status.success());
+}

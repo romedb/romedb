@@ -1,4 +1,6 @@
 mod cloud;
+#[cfg(target_os = "linux")]
+mod daemon;
 mod input;
 #[cfg(target_os = "linux")]
 mod migration;
