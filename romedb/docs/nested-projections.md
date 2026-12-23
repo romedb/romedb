@@ -84,6 +84,50 @@ follow the existing top-level fetch restrictions (including no fetched DISTINCT,
 RETURNING, or use of fetched aliases in filtering/grouping/ordering). Collection
 INSERT SELECT can materialize paths; native INSERT SELECT does not accept fetches.
 
+## Plain paths that cross a record link
+
+Added after 0.2.36. A plain field path goes on through a record link, without
+braces or a wildcard:
+
+```sql
+SELECT p.title, p.author.name FROM posts p
+WHERE p.author.team.city = 'Hanoi'
+ORDER BY p.author.name;
+```
+
+Before this change the path ended at the link and gave null, with no error.
+
+- It works in every clause of a SELECT: projections, WHERE, ON, GROUP BY, HAVING,
+  ORDER BY, DISTINCT, window functions, subqueries, CTEs and nested expressions.
+  It also works in the WHERE clause and RETURNING list of a write, and in the
+  source of INSERT SELECT.
+- An embedded object keeps its meaning. A collection can hold links in some
+  documents and embedded objects in others.
+- A missing record, a missing field and a step into a scalar or an array give
+  null. For links inside an array, use `reviewers.*.name`.
+- The path must start with the collection name or an alias, as other nested
+  paths do. `author.name` alone names a table `author`.
+- CHECK conditions, computed fields and index keys do not follow links: they
+  depend on one document. An indexed path that crosses a link is still refused
+  when the document is written, so an index cannot change an answer.
+- EXPLAIN runs no reads and follows nothing.
+
+The accessor runs inside an engine callback, which must not read the database.
+It notes each linked document that is not loaded and returns null. The frontend
+then reads the noted references in batches and runs the statement again in the
+same snapshot. A query without links runs once, as before. One link of depth
+takes one more run, so the statement's own reads count twice in the metrics and
+in a work budget. `p.author.{name}` in the SELECT list needs no second run.
+
+One query can follow 16,384 different links and 64 MiB of linked documents. A
+LIMIT that ends the scan early can hide links from a run, so after three runs
+one extra run without the LIMIT finds them all. A query that still needs more
+than 64 runs fails with `RDB_LIMIT`. For a filter or a report over many linked
+records, a JOIN reads less and can use an index on the joined collection.
+
+An INSERT SELECT into an SQL table writes in one run, so a source with nested
+paths is read once before, to load its links.
+
 ## Bounds and implementation
 
 All target reads run in the frontend after the main engine statement, never from

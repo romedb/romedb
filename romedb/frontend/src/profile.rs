@@ -32,6 +32,25 @@ pub struct QueryMetrics {
     pub spatial_rounds: u64,
 }
 impl QueryMetrics {
+    /// Add the work of a statement run whose rows were not used.
+    pub(crate) fn add_run(&mut self, run: &Self) {
+        self.rows_read += run.rows_read;
+        self.rows_written += run.rows_written;
+        self.fullscan_steps += run.fullscan_steps;
+        self.index_steps += run.index_steps;
+        self.vm_steps += run.vm_steps;
+        self.sort_operations += run.sort_operations;
+        self.btree_seeks += run.btree_seeks;
+        self.fetch_batches += run.fetch_batches;
+        self.fetch_rows_read += run.fetch_rows_read;
+        self.fetch_vm_steps += run.fetch_vm_steps;
+        self.graph_adjacency_entries += run.graph_adjacency_entries;
+        self.graph_expansions += run.graph_expansions;
+        self.graph_documents += run.graph_documents;
+        self.graph_rows += run.graph_rows;
+        self.graph_visited += run.graph_visited;
+        self.graph_peak_bytes = self.graph_peak_bytes.max(run.graph_peak_bytes);
+    }
     pub(crate) fn from_statement(statement: &turso_core::Statement) -> Self {
         let metrics = statement.metrics();
         Self {

@@ -42,6 +42,7 @@ mod wire_json;
 pub use wal_replication::WalPosition;
 #[doc(hidden)]
 pub use wire_json::decode_wire_json;
+mod link_paths;
 mod links;
 pub mod managed;
 pub use ann::VectorIndexOptions;

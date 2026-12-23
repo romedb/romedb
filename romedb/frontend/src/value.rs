@@ -367,6 +367,25 @@ pub(crate) fn decode_field(bytes: &[u8], path: &[String]) -> Result<Field> {
     }
 }
 
+/// The first record link that `path` crosses, with the number of steps to it.
+pub(crate) fn link_in_path(bytes: &[u8], path: &[String]) -> Result<Option<(Value, usize)>> {
+    if let Some(found) = field::link(bytes, path) {
+        return Ok(found);
+    }
+    let mut value = &Value::decode(bytes)?;
+    for (steps, name) in path.iter().enumerate() {
+        value = match value {
+            Value::Object(fields) => match fields.get(name) {
+                Some(value) => value,
+                None => return Ok(None),
+            },
+            Value::Record(_) if steps > 0 => return Ok(Some((value.clone(), steps))),
+            _ => return Ok(None),
+        };
+    }
+    Ok(None)
+}
+
 mod field {
     use super::{EncodedField, Field, Value};
     use std::cmp::Ordering;
@@ -386,7 +405,7 @@ mod field {
                 };
                 value.validate().ok().map(|()| Field::Found(value))
             }
-            Lookup::Missing => Some(Field::Missing),
+            Lookup::Missing | Lookup::Stopped(..) => Some(Field::Missing),
             Lookup::RootNotObject => None,
         }
     }
@@ -401,15 +420,29 @@ mod field {
                 encoded.extend_from_slice(text);
                 Some(EncodedField::Found(encoded))
             }
-            Lookup::Missing => Some(EncodedField::Missing),
+            Lookup::Missing | Lookup::Stopped(..) => Some(EncodedField::Missing),
             Lookup::RootNotObject => None,
         }
+    }
+
+    /// The record link at which the path stops, with the steps taken to it.
+    pub(super) fn link(bytes: &[u8], path: &[String]) -> Option<Option<(Value, usize)>> {
+        let Lookup::Stopped(text, steps) = lookup(bytes, path)? else {
+            return Some(None);
+        };
+        if !text.starts_with(b"{\"type\":\"Record\"") {
+            return Some(None);
+        }
+        let value = crate::decode_wire_json(std::str::from_utf8(text).ok()?).ok()?;
+        Some(Some((value, steps)))
     }
 
     enum Lookup<'a> {
         /// The member's tagged JSON text.
         Found(&'a [u8]),
         Missing,
+        /// The value reached after this many steps has no members.
+        Stopped(&'a [u8], usize),
         RootNotObject,
     }
 
@@ -429,7 +462,7 @@ mod field {
                 return Some(if depth == 0 {
                     Lookup::RootNotObject
                 } else {
-                    Lookup::Missing
+                    Lookup::Stopped(&payload[at..value_end(payload, at)?], depth)
                 });
             }
             at += OBJECT.len();
