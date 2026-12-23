@@ -2207,7 +2207,7 @@ fn op_column_fetch(
         }
         _ => return op_column_fetch_other(program, state, cursor_id, column, dest, default),
     };
-    let Some(payload) = return_if_io!(state, cursor.record_payload()) else {
+    let Some(payload) = return_if_io!(state, cursor.record_payload_columns(column + 1)) else {
         // A null-row cursor, or one that is not positioned on a valid row
         // (e.g., empty table). Return NULL, not the column's default value.
         state.registers[dest].set_null();
@@ -2313,8 +2313,8 @@ fn op_column_fetch_other(
                     return Ok(InsnFunctionStepResult::Step);
                 }
 
-                let record_result = return_if_io!(state, cursor.record());
-                let Some(record) = record_result else {
+                let payload = return_if_io!(state, cursor.record_payload_columns(column + 1));
+                let Some(payload) = payload else {
                     // Cursor is not positioned on a valid row (e.g., empty table).
                     // Return NULL, not the column's default value.
                     // DEFAULT handling below is for when record exists
@@ -2323,7 +2323,7 @@ fn op_column_fetch_other(
                     return Ok(InsnFunctionStepResult::Step);
                 };
 
-                let mut payload_iterator = record.iter()?;
+                let mut payload_iterator = ValueIterator::new(payload)?;
 
                 // Parse the header for serial types incrementally until we have the target column
                 // Use nth_into_register to write directly to the register without
@@ -2421,7 +2421,8 @@ fn op_column_range_fetch(
             defaults,
         );
     };
-    let Some(payload) = return_if_io!(state, cursor.record_payload()) else {
+    let Some(payload) = return_if_io!(state, cursor.record_payload_columns(start_column + count))
+    else {
         for reg in &mut state.registers[dest..dest + count] {
             reg.set_null();
         }
@@ -2490,15 +2491,16 @@ fn op_column_range_fetch_other(
                     return Ok(InsnFunctionStepResult::Step);
                 }
 
-                let record_result = return_if_io!(state, cursor.record());
-                let Some(record) = record_result else {
+                let payload =
+                    return_if_io!(state, cursor.record_payload_columns(start_column + count));
+                let Some(payload) = payload else {
                     for reg in &mut state.registers[dest..dest + count] {
                         reg.set_null();
                     }
                     return Ok(InsnFunctionStepResult::Step);
                 };
 
-                record.iter()?.decode_into_registers_after(
+                ValueIterator::new(payload)?.decode_into_registers_after(
                     start_column,
                     &mut state.registers[dest..dest + count],
                 )?

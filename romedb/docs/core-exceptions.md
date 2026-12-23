@@ -7,6 +7,25 @@ below tracks upstream replacement candidates; no patch is removed from the
 existing pinned engine merely because a newer upstream revision contains a fix.
 No automatic removal or periodic monitoring is configured.
 
+## Column reads stop at the page when they can (2026-12-23)
+
+The column instructions read a row through `CursorTrait::record_payload`, which reads
+every overflow page of the row, also for a column that lies in front of the large one.
+A vector index keeps its graph as one BLOB beside a short generation token, and every
+search reads the token. With 4,000 vectors of 384 components that read took a third of
+the search, and it grows with the index.
+
+`CursorTrait::record_payload_columns` takes the number of leading columns that the caller
+decodes. `BTreeCursor` returns the part of the row on its page when those columns lie
+whole in it, and reads the whole row otherwise. The MVCC cursor asks its B-tree cursor
+when the row is there. The payload that is returned can end after the wanted columns, so
+only `op_column` and `op_column_range` use it.
+
+Keep this exception until upstream reads a leading column without the overflow pages. The
+regression is `short_columns_of_a_wide_row_are_read_without_its_overflow_pages` in
+`core/mvcc/database/tests.rs`: a TEXT column in front of a 1 MiB BLOB is read with fewer
+than 32 pages, and a column after the BLOB still reads the whole row.
+
 ## Small ephemeral tables stay in memory (2026-12-23)
 
 `op_open_ephemeral` in `core/vdbe/execute.rs` makes a directory and a file on disk for

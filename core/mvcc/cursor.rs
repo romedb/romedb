@@ -1609,6 +1609,19 @@ impl<Clock: LogicalClock + 'static, A: ConcurrentAllocator> CursorTrait
         self.current_row()
     }
 
+    fn record_payload_columns(&mut self, columns: usize) -> IOResultOr<Option<&[u8]>> {
+        if !self.get_null_flag()
+            && matches!(
+                self.current_pos,
+                CursorPosition::Loaded { in_btree: true, .. }
+            )
+        {
+            return self.btree_cursor.record_payload_columns(columns);
+        }
+        let record = return_if_io!(self.current_row());
+        Ok(IOResult::Done(record.map(ImmutableRecord::get_payload)))
+    }
+
     fn seek_unpacked(&mut self, registers: &[Register], op: SeekOp) -> IOResultOr<SeekResult> {
         let record = ImmutableRecord::from_registers(registers, registers.len())?;
         self.seek(SeekKey::IndexKey(record.as_record_ref()), op)
