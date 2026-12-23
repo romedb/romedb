@@ -5557,6 +5557,7 @@ version = "0.2.36"
 dependencies = [
  "h3o",
  "half",
+ "memchr",
  "romeql-parser",
  "rquickjs",
  "serde",
