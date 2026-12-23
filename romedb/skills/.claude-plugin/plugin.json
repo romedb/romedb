@@ -1,0 +1,8 @@
+{
+  "name": "romedb",
+  "version": "0.2.36",
+  "description": "RomeDB skills: romedb-best-practices, setup-romedb, add-search and migrate-from-sqlite",
+  "homepage": "https://romedb.com/docs/skills",
+  "repository": "https://github.com/romedb/skills",
+  "license": "MIT"
+}
