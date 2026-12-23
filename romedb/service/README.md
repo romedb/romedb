@@ -67,6 +67,12 @@ Four requests can execute at once, with 32 waiting requests and five database
 connections including the receipt connection. The HTTP layer admits at most 64
 connections and 36 database jobs. Header and body reads have five-second limits.
 Database admission, lock waits and checked execution share a 15-second deadline.
+There is no fixed limit on the rows a request reads or changes, so a large table can be
+indexed and scanned. That can take longer than 15 seconds: start the service with
+`--timeout SECONDS` (1 to 600) and give the client the same `timeoutMs`. Other reads and
+writes wait while an index is built, and a stop waits for the running request. If the
+client disconnects, its request is cancelled once it is 15 seconds old. A timeout or a
+disconnect stops statements, but not a commit that has started.
 These cooperative limits do not establish a total process-memory bound.
 
 Ctrl-C or SIGTERM stops new requests and closes the listener. Active requests

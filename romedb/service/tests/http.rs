@@ -8,7 +8,7 @@ use std::{
     net::{SocketAddr, TcpStream},
     path::Path,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{net::TcpListener, sync::oneshot};
 
@@ -301,6 +301,51 @@ async fn writes_and_replay_work_over_http_across_service_restart() {
         stop.send(()).unwrap();
         server.await.unwrap().unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_request_stops_after_the_default_time_when_its_client_is_gone() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = Arc::new(
+        DatabaseService::create(&directory.path().join("app.romedb"))
+            .unwrap()
+            .with_request_timeout(Duration::from_secs(300)),
+    );
+    let token_path = directory.path().join("service.token");
+    let auth = Token::load_or_create(&token_path).unwrap();
+    let token = std::fs::read_to_string(&token_path)
+        .unwrap()
+        .trim_end()
+        .to_owned();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = oneshot::channel();
+    let server = tokio::spawn(serve(listener, database.clone(), auth, async {
+        let _ = stopped.await;
+    }));
+    let endless = json!({"requestId":"endless","afterSequence":0,"statements":[{"sql":"WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<100000000000) SELECT count(*) FROM n"}]}).to_string();
+    let started = Instant::now();
+    let mut client = TcpStream::connect(address).unwrap();
+    client
+        .write_all(format!("POST /v1/database/query HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{endless}", endless.len()).as_bytes())
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(client);
+    let change = json!({"requestId":"change","afterSequence":0,"statements":[{"sql":"CREATE TABLE t(n INTEGER)"}]}).to_string();
+    let changed = {
+        let database = database.clone();
+        tokio::task::spawn_blocking(move || database.query(&change).unwrap())
+            .await
+            .unwrap()
+    };
+    assert!(started.elapsed() > Duration::from_secs(14));
+    assert!(started.elapsed() < Duration::from_secs(60));
+    assert!(changed.contains("\"results\""), "{changed}");
+    let (status, reply) = send(address, &token, "POST", "/v1/database/query", "", &endless).await;
+    assert_eq!(status, 200);
+    assert_eq!(reply["error"]["code"], "RDB_CANCELLED", "{reply}");
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

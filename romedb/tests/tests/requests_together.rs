@@ -21,7 +21,7 @@ fn requests_share_one_commit_and_fail_alone() {
     cancelled.1.cancel();
     let before = log_bytes();
     let outcomes = c
-        .execute_atomic_requests(&[
+        .execute_atomic_owner_requests(&[
             request("INSERT INTO data VALUES (1)"),
             request("INSERT INTO data VALUES (1)"),
             cancelled,
@@ -66,7 +66,7 @@ fn a_schema_change_is_left_to_run_alone() {
     )
     .unwrap();
     let outcome = c
-        .execute_atomic_requests(&[
+        .execute_atomic_owner_requests(&[
             request("INSERT INTO data VALUES (1)"),
             request("CREATE TABLE other (id INTEGER PRIMARY KEY)"),
         ])
@@ -88,7 +88,7 @@ fn a_deferred_constraint_leaves_every_request_to_run_alone() {
     q("CREATE TABLE parent (id INTEGER PRIMARY KEY)");
     q("CREATE TABLE child (id INTEGER PRIMARY KEY, p INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)");
     let outcome = c
-        .execute_atomic_requests(&[
+        .execute_atomic_owner_requests(&[
             request("INSERT INTO parent VALUES (1)"),
             request("INSERT INTO child VALUES (1, 7)"),
         ])
@@ -96,4 +96,35 @@ fn a_deferred_constraint_leaves_every_request_to_run_alone() {
     assert!(outcome.is_none());
     assert!(q("SELECT id FROM parent").is_empty());
     assert!(q("SELECT id FROM child").is_empty());
+}
+
+#[test]
+fn requests_that_share_a_commit_have_only_their_own_limits() {
+    let c = Database::open(":memory:").unwrap().connect().unwrap();
+    c.execute(
+        "CREATE TABLE data (id INTEGER PRIMARY KEY)",
+        &Parameters::new(),
+    )
+    .unwrap();
+    let insert = |first: u32, limits: &str| {
+        let last = first + 100_000;
+        let body = format!(
+            r#"{{"readOnly":false,"statements":[{{"sql":"WITH RECURSIVE n(v) AS (SELECT {first} UNION ALL SELECT v+1 FROM n WHERE v<{last}) INSERT INTO data SELECT v FROM n"}}]{limits}}}"#
+        );
+        (body, CancellationToken::new())
+    };
+    let outcomes = c
+        .execute_atomic_owner_requests(&[
+            insert(1, ""),
+            insert(200_001, r#","workLimits":{"rowMutations":100000}"#),
+        ])
+        .unwrap()
+        .expect("row changes run together");
+    assert!(outcomes[0].is_ok(), "{outcomes:?}");
+    assert_eq!(outcomes[1].as_ref().unwrap_err().code(), "RDB_LIMIT");
+    let (body, token) = insert(400_001, "");
+    let error = c.execute_atomic_request(&body, &token).unwrap_err();
+    assert_eq!(error.code(), "RDB_LIMIT");
+    let count = c.execute("SELECT count(*) FROM data", &Parameters::new());
+    assert_eq!(count.unwrap().rows, [[Value::Integer(100_001)]]);
 }

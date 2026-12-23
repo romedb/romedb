@@ -409,7 +409,11 @@ test('work limits are bounded and remain part of the exact prepared write envelo
   workLimits.rowsRead = 200;
   assert.deepEqual(JSON.parse(prepared.body).workLimits, { rowsRead: 100, rowMutations: 0, vmSteps: 1000 });
   await db.read([{ sql: 'SELECT 1' }], { workLimits: { rowsRead: 100, rowMutations: 0, vmSteps: 1000 } });
-  for (const limits of [{ rowsRead: 1_000_001 }, { rowMutations: -1 }, { vmSteps: Infinity }, { unknown: 1 }, { rowsRead: undefined }]) assert.throws(() => db.prepareWrite([{ sql: 'SELECT 1' }], { workLimits: limits }), /workLimits/);
+  assert.deepEqual(JSON.parse(db.prepareWrite([{ sql: 'SELECT 1' }], { workLimits: { rowsRead: 1_000_001 } }).body).workLimits, { rowsRead: 1_000_001 });
+  const cloud = await connect({ url: 'https://cloud.romedb.com/v1/organizations/00000000-0000-4000-8000-000000000001/databases/00000000-0000-4000-8000-000000000002', token: 'test', warm: false, fetch: async () => assert.fail('no request is sent') });
+  for (const limits of [{ rowsRead: 1_000_001 }, { rowMutations: 100_001 }, { vmSteps: 10_000_001 }]) await assert.rejects(cloud.read([{ sql: 'SELECT 1' }], { workLimits: limits }), /workLimits/);
+  await cloud.close();
+  for (const limits of [{ rowsRead: 1.5 }, { rowMutations: -1 }, { vmSteps: Infinity }, { unknown: 1 }, { rowsRead: undefined }]) assert.throws(() => db.prepareWrite([{ sql: 'SELECT 1' }], { workLimits: limits }), /workLimits/);
   await db.close();
 });
 

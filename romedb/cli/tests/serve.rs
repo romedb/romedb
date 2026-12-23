@@ -296,6 +296,14 @@ fn cli_serves_a_directory_with_one_token_and_refuses_a_second_directory_owner() 
             "--max-open applies to --directory",
         ),
         (vec!["app.romedb", "--directory", "sites"], "not both"),
+        (
+            vec!["app.romedb", "--timeout", "0"],
+            "--timeout must be between 1 and 600 seconds",
+        ),
+        (
+            vec!["app.romedb", "--timeout", "601"],
+            "--timeout must be between 1 and 600 seconds",
+        ),
     ] {
         let output = Command::new(romedb)
             .arg("serve")
@@ -317,7 +325,8 @@ fn cli_serves_a_directory_with_one_token_and_refuses_a_second_directory_owner() 
     command
         .args(["serve", "--directory"])
         .arg(&directory)
-        .args(["--create", "--max-open", "2", "--port", &port.to_string()])
+        .args(["--create", "--max-open", "2", "--timeout", "45"])
+        .args(["--port", &port.to_string()])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     stoppable(&mut command);
@@ -364,6 +373,19 @@ fn cli_serves_a_directory_with_one_token_and_refuses_a_second_directory_owner() 
     .unwrap();
     let id = created["id"].as_str().unwrap();
     assert!(directory.join(format!("{id}.romedb")).is_file());
+    let details: Value = serde_json::from_str(
+        &client
+            .get(format!(
+                "http://127.0.0.1:{port}/v1/organizations/{organization}/databases/{id}"
+            ))
+            .bearer_auth(&token)
+            .send()
+            .unwrap()
+            .text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(details["limits"]["executionTimeoutMs"], 45_000, "{details}");
     let competitor = Command::new(romedb)
         .args(["serve", "--directory"])
         .arg(&directory)

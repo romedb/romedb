@@ -77,6 +77,7 @@ pub struct DatabaseService {
     folder: PathBuf,
     export: Mutex<()>,
     stopping: CancellationToken,
+    request_timeout: Duration,
 }
 
 /// A database file copied at one sequence, open for reading and without a name.
@@ -217,18 +218,29 @@ impl DatabaseService {
             folder,
             export: Mutex::new(()),
             stopping: CancellationToken::new(),
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
         })
     }
 
+    /// How long one request may wait and run before it is cancelled.
+    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = timeout;
+        self
+    }
+
+    fn deadline(&self) -> Instant {
+        Instant::now() + self.request_timeout
+    }
+
     pub fn info(&self) -> Result<Value> {
-        let deadline = deadline();
+        let deadline = self.deadline();
         self.check_fence()?;
         let _permit = self.admission.acquire(deadline, 1)?;
         let publication = self.lock_before(deadline, || self.publication.try_lock())?;
         Ok(
             json!({"id":self.database_id,"sequence":publication.sequence,"serviceVersion":1,"engineVersion":romedb::VERSION,"journalMode":"mvcc",
             "capabilities":{"readVersion":2,"atomicWrites":true,"replayWindow":64,"exactSequenceCondition":true,"metadata":true,"checkedWork":true,"foreignKeys":true},
-            "limits":{"maxRequestBytes":romedb::MAX_REQUEST_BYTES,"maxStatements":romedb::MAX_REQUEST_STATEMENTS,"maxRows":romedb::MAX_RESULT_ROWS,"maxResultBytes":romedb::MAX_RESULT_BYTES,"maxResponseBytes":romedb::MAX_RESPONSE_BYTES,"activeRequests":ACTIVE_SLOTS,"queuedRequests":QUEUED_SLOTS,"connections":5,"executionTimeoutMs":15000,"rowsRead":1000000,"rowMutations":100000,"vmSteps":10000000}}),
+            "limits":{"maxRequestBytes":romedb::MAX_REQUEST_BYTES,"maxStatements":romedb::MAX_REQUEST_STATEMENTS,"maxRows":romedb::MAX_RESULT_ROWS,"maxResultBytes":romedb::MAX_RESULT_BYTES,"maxResponseBytes":romedb::MAX_RESPONSE_BYTES,"activeRequests":ACTIVE_SLOTS,"queuedRequests":QUEUED_SLOTS,"connections":5,"executionTimeoutMs":self.request_timeout.as_millis() as u64}}),
         )
     }
 
@@ -241,9 +253,18 @@ impl DatabaseService {
         body: &str,
         limits: romedb::RequestResultLimits,
     ) -> Result<String> {
-        let started = deadline();
+        self.read_until_cancelled(body, limits, &CancellationToken::new())
+    }
+
+    pub(crate) fn read_until_cancelled(
+        &self,
+        body: &str,
+        limits: romedb::RequestResultLimits,
+        cancellation: &CancellationToken,
+    ) -> Result<String> {
+        let started = self.deadline();
         self.check_fence()?;
-        let mut request = Request::parse(body, true)?;
+        let mut request = Request::parse_from_owner(body, true)?;
         request.result_limits = limits;
         let statements = request.prepare(true)?;
         let _permit = self.admission.acquire(started, request_slots(body.len()))?;
@@ -264,7 +285,7 @@ impl DatabaseService {
                 scope.connection(),
                 &statements,
                 &mut budget,
-                &CancellationToken::with_deadline(started),
+                &cancellation.until(started),
             )?;
             Ok(serde_json::to_string(
                 &json!({"readVersion":2,"requestId":request.request_id,"sequence":sequence,"results":results,"executionWork":budget}),
@@ -299,7 +320,7 @@ impl DatabaseService {
         &self,
         start: impl FnOnce(&romedb::Database) -> romedb::Result<romedb::PendingFileExport>,
     ) -> Result<(romedb::FileExport, u64)> {
-        let started = deadline();
+        let started = self.deadline();
         self.check_fence()?;
         if self.stopping.is_cancelled() {
             return Err(Error::new("RDB_CLOSED", "service is stopping"));
@@ -330,7 +351,16 @@ impl DatabaseService {
         body: &str,
         limits: romedb::RequestResultLimits,
     ) -> Result<String> {
-        self.query_with_access(body, limits, false)
+        self.query_until_cancelled(body, limits, &CancellationToken::new())
+    }
+
+    pub(crate) fn query_until_cancelled(
+        &self,
+        body: &str,
+        limits: romedb::RequestResultLimits,
+        cancellation: &CancellationToken,
+    ) -> Result<String> {
+        self.query_with_access(body, limits, false, cancellation)
     }
 
     /// The folder beside the database that holds the bytes of its files.
@@ -346,7 +376,7 @@ impl DatabaseService {
         let mut outcome = Err(Error::new("RDB_BUSY", "host request did not run"));
         for _ in 0..HOST_QUERY_ATTEMPTS {
             let sequence = self
-                .lock_before(deadline(), || self.publication.try_lock())?
+                .lock_before(self.deadline(), || self.publication.try_lock())?
                 .sequence;
             let body = json!({
                 "requestId": format!("files-{}", uuid::Uuid::new_v4().simple()),
@@ -358,6 +388,7 @@ impl DatabaseService {
                 &body,
                 romedb::RequestResultLimits::EARLIER,
                 true,
+                &CancellationToken::new(),
             )?)?;
             let error = &reply["error"];
             if error.is_null() {
@@ -383,7 +414,7 @@ impl DatabaseService {
 
     /// Reads for the service itself at one point in time, like a customer read.
     pub(crate) fn host_read<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let started = deadline();
+        let started = self.deadline();
         self.check_fence()?;
         let _permit = self.admission.acquire(started, 1)?;
         let _schema = self.shared_schema(started)?;
@@ -400,10 +431,12 @@ impl DatabaseService {
         body: &str,
         limits: romedb::RequestResultLimits,
         host: bool,
+        cancellation: &CancellationToken,
     ) -> Result<String> {
-        let started = deadline();
+        let started = self.deadline();
+        let token = cancellation.until(started);
         self.check_fence()?;
-        let mut request = Request::parse(body, false)?;
+        let mut request = Request::parse_from_owner(body, false)?;
         request.result_limits = limits;
         let hash = format!("{:x}", Sha256::digest(body.as_bytes()));
         let statements = request.prepare(false).map_err(Into::into);
@@ -415,25 +448,27 @@ impl DatabaseService {
         if !schema_change {
             let _schema = self.shared_schema(started)?;
             if let Some(reply) =
-                self.query_locked(&request, &hash, &statements, started, false, host)?
+                self.query_locked(&request, &hash, &statements, started, &token, false, host)?
             {
                 return Ok(reply);
             }
         }
         let _schema = self.exclusive_schema(started)?;
-        let outcome = self.query_locked(&request, &hash, &statements, started, true, host);
+        let outcome = self.query_locked(&request, &hash, &statements, started, &token, true, host);
         // A schema change can also be a temporary table or view, which belongs to the
         // connection that made it and must not reach a later request.
         self.close_idle_connections();
         Ok(outcome?.expect("an exclusive transaction never asks for another exclusive retry"))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn query_locked(
         &self,
         request: &Request,
         hash: &str,
         statements: &Result<Vec<PreparedStatement>>,
         deadline: Instant,
+        token: &CancellationToken,
         schema_change: bool,
         host: bool,
     ) -> Result<Option<String>> {
@@ -472,7 +507,6 @@ impl DatabaseService {
                     .map(Some);
             }
         };
-        let token = CancellationToken::with_deadline(deadline);
         let mut budget = request.budget()?;
         for _ in 0..16 {
             budget = request.budget()?;
@@ -484,7 +518,7 @@ impl DatabaseService {
             let result =
                 scope
                     .connection()
-                    .execute_request_statements(statements, &mut budget, &token);
+                    .execute_request_statements(statements, &mut budget, token);
             if !schema_change
                 && result
                     .as_ref()
@@ -815,11 +849,9 @@ impl Drop for Scope {
 }
 
 const SHUTDOWN_CHECKPOINT_WAIT: Duration = Duration::from_secs(30);
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const HOST_QUERY_ATTEMPTS: usize = 4;
 
-fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(15)
-}
 fn check_position(request: &Request, sequence: u64) -> Result<()> {
     if sequence > request::MAX_SEQUENCE {
         return Err(Error::new("RDB_LIMIT", "publication sequence is exhausted"));

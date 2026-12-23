@@ -28,6 +28,12 @@ export interface IndexBuildOptions extends RequestOptions {
 }
 /** A finished index build. `bytes` is the database size with the index. */
 export interface IndexBuild { id: string; bytes: number; }
+/**
+ * Limits on the work of one request; it rolls back with RDB_LIMIT when it passes one.
+ * RomeDB Cloud also has its own limits, which these can only lower: at most 1,000,000 rows
+ * read, 100,000 rows changed and 10,000,000 engine steps. An embedded database and a local
+ * service have no limits of their own, so there only the ones given here apply.
+ */
 export interface WorkLimits { rowsRead?: number; rowMutations?: number; vmSteps?: number; }
 export interface ReadOptions extends RequestOptions { afterSequence?: number; workLimits?: WorkLimits; }
 export interface WriteOptions extends ReadOptions { requestId?: string; ifSequence?: number; }

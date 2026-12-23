@@ -18,11 +18,13 @@ pub struct RequestBudget {
     pub vm_steps: u64,
     pub catalog_rows_read: u64,
     #[serde(skip)]
-    max_reads: u64,
+    max_reads: Option<u64>,
     #[serde(skip)]
-    max_mutations: u64,
+    max_mutations: Option<u64>,
     #[serde(skip)]
-    max_steps: u64,
+    max_steps: Option<u64>,
+    #[serde(skip)]
+    max_catalog_reads: Option<u64>,
     #[serde(skip)]
     results: ResultLimits,
 }
@@ -35,18 +37,32 @@ impl RequestBudget {
             ));
         }
         Ok(Self {
+            max_catalog_reads: Some(1_000_000),
+            ..Self::for_owner(&crate::RequestWorkLimits {
+                rows_read: Some(max_reads),
+                row_mutations: Some(max_mutations),
+                vm_steps: Some(max_steps),
+            })
+        })
+    }
+
+    /// For a database that the caller runs: only the limits that the caller sets apply.
+    /// Stop long work with the cancellation token or its deadline.
+    pub fn for_owner(limits: &crate::RequestWorkLimits) -> Self {
+        Self {
             rows_read: 0,
             row_mutations: 0,
             vm_steps: 0,
             catalog_rows_read: 0,
-            max_reads,
-            max_mutations,
-            max_steps,
+            max_reads: limits.rows_read,
+            max_mutations: limits.row_mutations,
+            max_steps: limits.vm_steps,
+            max_catalog_reads: None,
             results: ResultLimits {
                 max_rows: crate::MAX_RESULT_ROWS,
                 max_payload_bytes: crate::MAX_RESULT_BYTES,
             },
-        })
+        }
     }
 
     pub fn with_result_limits(mut self, limits: crate::RequestResultLimits) -> Self {
@@ -59,21 +75,42 @@ impl RequestBudget {
     }
 }
 
+type MakeBudget = fn(&crate::RequestWorkLimits) -> Result<RequestBudget>;
+
 impl Connection {
-    /// The whole request runs on one grown stack, so its statements do not each
-    /// map and unmap their own.
     pub fn execute_atomic_request(
         &self,
         body: &str,
         token: &crate::CancellationToken,
     ) -> Result<String> {
-        crate::parser_stack(|| self.execute_atomic_request_on_stack(body, token))
+        self.run_atomic_request(body, token, hosted_budget)
     }
 
-    fn execute_atomic_request_on_stack(
+    /// Like `execute_atomic_request`, but with `RequestBudget::for_owner`.
+    pub fn execute_atomic_owner_request(
         &self,
         body: &str,
         token: &crate::CancellationToken,
+    ) -> Result<String> {
+        self.run_atomic_request(body, token, owner_budget)
+    }
+
+    /// The whole request runs on one grown stack, so its statements do not each
+    /// map and unmap their own.
+    fn run_atomic_request(
+        &self,
+        body: &str,
+        token: &crate::CancellationToken,
+        budget: MakeBudget,
+    ) -> Result<String> {
+        crate::parser_stack(|| self.run_atomic_request_on_stack(body, token, budget))
+    }
+
+    fn run_atomic_request_on_stack(
+        &self,
+        body: &str,
+        token: &crate::CancellationToken,
+        budget: MakeBudget,
     ) -> Result<String> {
         if body.len() > crate::MAX_REQUEST_BYTES {
             return Err(Error::Limit("request exceeds 8 MiB".into()));
@@ -84,7 +121,7 @@ impl Connection {
             ));
         }
         let results_ready = std::cell::Cell::new(false);
-        let outcome = self.execute_request_in_savepoint(body, token, &results_ready);
+        let outcome = self.execute_request_in_savepoint(body, token, budget, &results_ready);
         match outcome {
             Err(error) if results_ready.get() => Err(Error::Storage(format!(
                 "atomic request publication was not confirmed: {error}"
@@ -99,17 +136,13 @@ impl Connection {
         &self,
         body: &str,
         token: &crate::CancellationToken,
+        budget: MakeBudget,
         results_ready: &std::cell::Cell<bool>,
     ) -> Result<String> {
         let request: AtomicRequest = crate::decode_wire_json(body)?;
         let statements =
             crate::request_wire::prepare_statements(&request.statements, request.read_only)?;
-        let limits = request.work_limits.unwrap_or_default();
-        let mut budget = RequestBudget::new(
-            limits.rows_read.unwrap_or(1_000_000),
-            limits.row_mutations.unwrap_or(100_000),
-            limits.vm_steps.unwrap_or(10_000_000),
-        )?;
+        let mut budget = budget(&request.work_limits.unwrap_or_default())?;
         self.with_cancellation(token, || {
             self.atomic(|| {
                 let results = self.execute_request_statements(&statements, &mut budget, token)?;
@@ -124,20 +157,21 @@ impl Connection {
 
     /// Run several write requests in one transaction, so that one commit makes all
     /// of them durable. Each request keeps its own savepoint, limits and outcome,
-    /// and sees the requests before it, as if they had run one after another.
+    /// and sees the requests before it, as if they had run one after another. The limits
+    /// are those of `RequestBudget::for_owner`.
     ///
     /// `None` means that nothing was applied and the caller must run the requests
     /// one at a time: one of them changes the schema, or one failed in a way that
     /// ended the shared transaction. An error means that the shared commit was not
     /// confirmed, so the outcome of every request is unknown.
-    pub fn execute_atomic_requests(
+    pub fn execute_atomic_owner_requests(
         &self,
         requests: &[(String, crate::CancellationToken)],
     ) -> Result<Option<Vec<Result<String>>>> {
-        crate::parser_stack(|| self.execute_atomic_requests_on_stack(requests))
+        crate::parser_stack(|| self.execute_atomic_owner_requests_on_stack(requests))
     }
 
-    fn execute_atomic_requests_on_stack(
+    fn execute_atomic_owner_requests_on_stack(
         &self,
         requests: &[(String, crate::CancellationToken)],
     ) -> Result<Option<Vec<Result<String>>>> {
@@ -150,7 +184,12 @@ impl Connection {
         let outcome = self.atomic(|| {
             let mut outcomes = Vec::with_capacity(requests.len());
             for (body, token) in requests {
-                let outcome = self.execute_request_in_savepoint(body, token, &Default::default());
+                let outcome = self.execute_request_in_savepoint(
+                    body,
+                    token,
+                    owner_budget,
+                    &Default::default(),
+                );
                 let undone_alone = self.transaction_state() == crate::TransactionState::Active
                     && !outcome
                         .as_ref()
@@ -244,9 +283,10 @@ impl Connection {
         self.with_cancellation(token, || {
             let kind = Self::request_statement_kind(sql)?;
             let results = budget.results;
-            let reads = budget.max_reads.saturating_sub(budget.rows_read);
-            let mutations = budget.max_mutations.saturating_sub(budget.row_mutations);
-            let steps = budget.max_steps.saturating_sub(budget.vm_steps);
+            let reads = remaining(budget.max_reads, budget.rows_read);
+            let mutations = remaining(budget.max_mutations, budget.row_mutations);
+            let steps = remaining(budget.max_steps, budget.vm_steps);
+            let catalog_reads = remaining(budget.max_catalog_reads, budget.catalog_rows_read);
             match kind {
                 RequestStatementKind::Read => {
                     let measured = self.select_metered(
@@ -254,8 +294,8 @@ impl Connection {
                         params,
                         results,
                         crate::ReadWorkLimits {
-                            max_rows_read: Some(reads),
-                            max_vm_steps: Some(steps),
+                            max_rows_read: reads,
+                            max_vm_steps: steps,
                         },
                     );
                     budget.rows_read += measured.work.rows_read;
@@ -272,10 +312,8 @@ impl Connection {
                         params,
                         results,
                         crate::InfoWorkLimits {
-                            max_catalog_rows_read: Some(
-                                1_000_000u64.saturating_sub(budget.catalog_rows_read),
-                            ),
-                            max_vm_steps: Some(steps),
+                            max_catalog_rows_read: catalog_reads,
+                            max_vm_steps: steps,
                         },
                     );
                     budget.catalog_rows_read += measured.work.catalog_rows_read;
@@ -292,9 +330,9 @@ impl Connection {
                         params,
                         results,
                         crate::WriteWorkLimits {
-                            max_rows_read: Some(reads),
-                            max_row_mutations: Some(mutations),
-                            max_vm_steps: Some(steps),
+                            max_rows_read: reads,
+                            max_row_mutations: mutations,
+                            max_vm_steps: steps,
                             max_log_bytes: None,
                         },
                     );
@@ -312,12 +350,10 @@ impl Connection {
                 }
                 RequestStatementKind::Explain | RequestStatementKind::Schema => {
                     let limits = crate::CreateWorkLimits {
-                        max_rows_read: Some(reads),
-                        max_schema_rows_read: Some(
-                            1_000_000u64.saturating_sub(budget.catalog_rows_read),
-                        ),
-                        max_row_mutations: Some(mutations),
-                        max_vm_steps: Some(steps),
+                        max_rows_read: reads,
+                        max_schema_rows_read: catalog_reads,
+                        max_row_mutations: mutations,
+                        max_vm_steps: steps,
                         max_log_bytes: None,
                     };
                     let measured = if kind == RequestStatementKind::Explain {
@@ -349,6 +385,10 @@ impl Connection {
     }
 }
 
+fn remaining(limit: Option<u64>, used: u64) -> Option<u64> {
+    limit.map(|limit| limit.saturating_sub(used))
+}
+
 fn request_outcome(
     outcome: Result<QueryResult>,
     exhausted: bool,
@@ -371,6 +411,18 @@ struct AtomicRequest {
     read_only: bool,
     #[serde(default)]
     work_limits: Option<crate::RequestWorkLimits>,
+}
+
+fn hosted_budget(limits: &crate::RequestWorkLimits) -> Result<RequestBudget> {
+    RequestBudget::new(
+        limits.rows_read.unwrap_or(1_000_000),
+        limits.row_mutations.unwrap_or(100_000),
+        limits.vm_steps.unwrap_or(10_000_000),
+    )
+}
+
+fn owner_budget(limits: &crate::RequestWorkLimits) -> Result<RequestBudget> {
+    Ok(RequestBudget::for_owner(limits))
 }
 
 /// Whether every statement of a request reads or writes rows. A body that cannot be
@@ -534,6 +586,91 @@ mod tests {
         ] {
             assert!(Connection::request_statement_kind(sql).is_err(), "{sql}");
         }
+    }
+
+    const PAST_THE_CEILING: &str = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<1000001) SELECT count(*) FROM n";
+
+    fn atomic_body(work_limits: serde_json::Value) -> String {
+        serde_json::json!({"readOnly":true,"statements":[{"sql":PAST_THE_CEILING}],"workLimits":work_limits})
+            .to_string()
+    }
+
+    #[test]
+    fn hosted_ceilings_are_the_default_and_no_request_raises_them() {
+        let refused = |reads, mutations, steps| {
+            RequestBudget::new(reads, mutations, steps)
+                .unwrap_err()
+                .code()
+                == "RDB_VALIDATION"
+        };
+        assert!(refused(1_000_001, 100_000, 10_000_000));
+        assert!(refused(1_000_000, 100_001, 10_000_000));
+        assert!(refused(1_000_000, 100_000, 10_000_001));
+        let envelope = |limits: &str| {
+            format!(
+                r#"{{"requestId":"r","afterSequence":0,"statements":[{{"sql":"SELECT 1"}}],"workLimits":{limits}}}"#
+            )
+        };
+        let budget = crate::RequestEnvelope::parse(&envelope("{}"), false)
+            .unwrap()
+            .budget()
+            .unwrap();
+        assert_eq!(budget.max_reads, Some(1_000_000));
+        assert_eq!(budget.max_mutations, Some(100_000));
+        assert_eq!(budget.max_steps, Some(10_000_000));
+        assert_eq!(budget.max_catalog_reads, Some(1_000_000));
+        for limits in [
+            r#"{"rowsRead":1000001}"#,
+            r#"{"rowMutations":100001}"#,
+            r#"{"vmSteps":10000001}"#,
+        ] {
+            assert_eq!(
+                crate::RequestEnvelope::parse(&envelope(limits), false)
+                    .err()
+                    .unwrap()
+                    .code,
+                "RDB_VALIDATION"
+            );
+        }
+        let database = crate::Database::open(":memory:").unwrap();
+        let connection = database.connect().unwrap();
+        let token = crate::CancellationToken::new();
+        assert_eq!(
+            connection
+                .execute_atomic_request(&atomic_body(serde_json::json!({})), &token)
+                .unwrap_err()
+                .code(),
+            "RDB_LIMIT"
+        );
+    }
+
+    #[test]
+    fn an_owner_request_has_only_its_own_limits_and_still_stops_at_a_deadline() {
+        let database = crate::Database::open(":memory:").unwrap();
+        let connection = database.connect().unwrap();
+        let token = crate::CancellationToken::new();
+        let run = |limits, token: &crate::CancellationToken| {
+            connection.execute_atomic_owner_request(&atomic_body(limits), token)
+        };
+        let reply: serde_json::Value =
+            serde_json::from_str(&run(serde_json::json!({}), &token).unwrap()).unwrap();
+        assert!(reply["executionWork"]["vmSteps"].as_u64().unwrap() > 10_000_000);
+        assert_eq!(
+            run(serde_json::json!({"vmSteps":1000}), &token)
+                .unwrap_err()
+                .code(),
+            "RDB_LIMIT"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(20);
+        assert_eq!(
+            run(
+                serde_json::json!({}),
+                &crate::CancellationToken::with_deadline(deadline)
+            )
+            .unwrap_err()
+            .code(),
+            "RDB_CANCELLED"
+        );
     }
 
     #[test]
