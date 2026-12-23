@@ -1,3 +1,4 @@
+use crate::shared_reads::SharedWrite;
 use crate::{Connection, Error, Parameters, QueryResult, Result, ResultLimits};
 use serde::Serialize;
 
@@ -67,13 +68,24 @@ impl Connection {
         body: &str,
         token: &crate::CancellationToken,
     ) -> Result<String> {
-        crate::parser_stack(|| self.execute_atomic_request_on_stack(body, token))
+        crate::parser_stack(|| self.execute_atomic_request_on_stack(body, token, None))
+    }
+
+    /// `execute_atomic_request` for a write, while other connections read.
+    pub fn execute_atomic_write_beside_reads(
+        &self,
+        body: &str,
+        token: &crate::CancellationToken,
+        reads: &crate::SharedReads,
+    ) -> Result<String> {
+        crate::parser_stack(|| self.execute_atomic_request_on_stack(body, token, Some(reads)))
     }
 
     fn execute_atomic_request_on_stack(
         &self,
         body: &str,
         token: &crate::CancellationToken,
+        reads: Option<&crate::SharedReads>,
     ) -> Result<String> {
         if body.len() > crate::MAX_REQUEST_BYTES {
             return Err(Error::Limit("request exceeds 8 MiB".into()));
@@ -84,23 +96,51 @@ impl Connection {
             ));
         }
         let results_ready = std::cell::Cell::new(false);
-        let outcome = self.execute_request_in_savepoint(body, token, &results_ready);
-        match outcome {
+        let write = SharedWrite::new(self, reads);
+        let outcome = self.execute_request_in_savepoint(
+            body,
+            token,
+            |statements| write.before_statements(statements),
+            || {
+                results_ready.set(true);
+                write.before_commit(self);
+            },
+        );
+        let outcome = match outcome {
             Err(error) if results_ready.get() => Err(Error::Storage(format!(
                 "atomic request publication was not confirmed: {error}"
             ))),
             outcome => outcome,
-        }
+        };
+        write.finish(self, (!self.has_unknown_outcome(&outcome)).then_some(1));
+        outcome
     }
 
-    /// `results_ready` is set once every statement has succeeded. In autocommit an
+    /// `results_ready` is called once every statement has succeeded. In autocommit an
     /// error after that point comes from the commit.
     fn execute_request_in_savepoint(
         &self,
         body: &str,
         token: &crate::CancellationToken,
-        results_ready: &std::cell::Cell<bool>,
+        before_statements: impl FnOnce(&[crate::PreparedRequestStatement<'_>]),
+        results_ready: impl FnOnce(),
     ) -> Result<String> {
+        self.with_request(body, token, |statements, budget| {
+            before_statements(statements);
+            self.atomic(|| {
+                let response = self.request_response(statements, budget, token)?;
+                results_ready();
+                Ok(response)
+            })
+        })
+    }
+
+    pub(crate) fn with_request<T>(
+        &self,
+        body: &str,
+        token: &crate::CancellationToken,
+        run: impl FnOnce(&[crate::PreparedRequestStatement<'_>], &mut RequestBudget) -> Result<T>,
+    ) -> Result<T> {
         let request: AtomicRequest = crate::decode_wire_json(body)?;
         let statements =
             crate::request_wire::prepare_statements(&request.statements, request.read_only)?;
@@ -110,16 +150,19 @@ impl Connection {
             limits.row_mutations.unwrap_or(100_000),
             limits.vm_steps.unwrap_or(10_000_000),
         )?;
-        self.with_cancellation(token, || {
-            self.atomic(|| {
-                let results = self.execute_request_statements(&statements, &mut budget, token)?;
-                let response = serde_json::to_string(&serde_json::json!({
-                    "results":results,"executionWork":budget
-                }))?;
-                results_ready.set(true);
-                Ok(response)
-            })
-        })
+        self.with_cancellation(token, || run(&statements, &mut budget))
+    }
+
+    pub(crate) fn request_response(
+        &self,
+        statements: &[crate::PreparedRequestStatement<'_>],
+        budget: &mut RequestBudget,
+        token: &crate::CancellationToken,
+    ) -> Result<String> {
+        let results = self.execute_request_statements(statements, budget, token)?;
+        Ok(serde_json::to_string(&serde_json::json!({
+            "results":results,"executionWork":budget
+        }))?)
     }
 
     /// Run several write requests in one transaction, so that one commit makes all
@@ -134,12 +177,22 @@ impl Connection {
         &self,
         requests: &[(String, crate::CancellationToken)],
     ) -> Result<Option<Vec<Result<String>>>> {
-        crate::parser_stack(|| self.execute_atomic_requests_on_stack(requests))
+        crate::parser_stack(|| self.execute_atomic_requests_on_stack(requests, None))
+    }
+
+    /// `execute_atomic_requests` while other connections read.
+    pub fn execute_atomic_writes_beside_reads(
+        &self,
+        requests: &[(String, crate::CancellationToken)],
+        reads: &crate::SharedReads,
+    ) -> Result<Option<Vec<Result<String>>>> {
+        crate::parser_stack(|| self.execute_atomic_requests_on_stack(requests, Some(reads)))
     }
 
     fn execute_atomic_requests_on_stack(
         &self,
         requests: &[(String, crate::CancellationToken)],
+        reads: Option<&crate::SharedReads>,
     ) -> Result<Option<Vec<Result<String>>>> {
         if self.transaction_state() != crate::TransactionState::Autocommit
             || !requests.iter().all(|(body, _)| only_changes_rows(body))
@@ -147,10 +200,11 @@ impl Connection {
             return Ok(None);
         }
         let ready_to_commit = std::cell::Cell::new(false);
+        let write = SharedWrite::new(self, reads);
         let outcome = self.atomic(|| {
             let mut outcomes = Vec::with_capacity(requests.len());
             for (body, token) in requests {
-                let outcome = self.execute_request_in_savepoint(body, token, &Default::default());
+                let outcome = self.execute_request_in_savepoint(body, token, |_| (), || ());
                 let undone_alone = self.transaction_state() == crate::TransactionState::Active
                     && !outcome
                         .as_ref()
@@ -163,9 +217,10 @@ impl Connection {
                 outcomes.push(outcome);
             }
             ready_to_commit.set(true);
+            write.before_commit(self);
             Ok(outcomes)
         });
-        match outcome {
+        let outcome = match outcome {
             Ok(outcomes) => Ok(Some(outcomes)),
             // A deferred foreign key is checked before anything is stored. Alone, only
             // the request that broke it fails.
@@ -181,7 +236,10 @@ impl Connection {
             ))),
             Err(_) if self.transaction_state() == crate::TransactionState::Autocommit => Ok(None),
             Err(error) => Err(error),
-        }
+        };
+        let answered = |outcomes: &Option<Vec<_>>| outcomes.as_ref().map_or(0, Vec::len) as u64;
+        write.finish(self, outcome.as_ref().ok().map(answered));
+        outcome
     }
 
     pub fn execute_request_statements(

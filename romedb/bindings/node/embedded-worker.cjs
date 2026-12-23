@@ -5,14 +5,16 @@ const { NativeDatabase, cancelOperation } = require('./native.cjs');
 const { validatePrepared } = require('./client.cjs');
 let database;
 let sequence = 0;
-let fenced = false;
 const receipts = new Map();
 const copies = new Map();
 try {
-  database = new NativeDatabase(workerData.path, '10000', '67108864', workerData.create ? 'create-mvcc' : 'mvcc');
-  const foreignKeys = JSON.parse(database.execute('PRAGMA foreign_keys=ON', '{}'));
-  if (foreignKeys.execution.error) throw new Error(foreignKeys.execution.error.message);
-  parentPort.postMessage({ ready: true });
+  if (workerData.readerOf !== undefined) database = NativeDatabase.openReader(workerData.readerOf);
+  else {
+    database = new NativeDatabase(workerData.path, '10000', '67108864', workerData.create ? 'create-mvcc' : 'mvcc');
+    const foreignKeys = JSON.parse(database.execute('PRAGMA foreign_keys=ON', '{}'));
+    if (foreignKeys.execution.error) throw new Error(foreignKeys.execution.error.message);
+  }
+  parentPort.postMessage({ ready: true, key: database.interruptKey() });
 } catch (error) {
   const coded = /^(RDB_[A-Z0-9_]+): (.*)$/s.exec(error.message);
   parentPort.postMessage({ readyError: { code: /file is locked/i.test(error.message) ? 'RDB_BUSY' : coded?.[1] ?? (error.code?.startsWith('RDB_') ? error.code : 'RDB_STORAGE'), message: coded?.[2] ?? error.message } });
@@ -20,7 +22,8 @@ try {
   parentPort.close();
 }
 
-if (database) parentPort.on('message', message => {
+if (database && workerData.readerOf !== undefined) parentPort.on('message', readBesideWriter);
+else if (database) parentPort.on('message', message => {
   const queue = [message];
   // Writes that arrived while an earlier request ran can share one commit. Everything
   // taken from the port here is handled in the order it was sent.
@@ -32,6 +35,29 @@ if (database) parentPort.on('message', message => {
   }
 });
 
+// Runs on a reader: another thread writes to the same database.
+function readBesideWriter({ id, operation, body, cancellationKey }) {
+  if (operation === 'close') {
+    database.close();
+    parentPort.close();
+    return;
+  }
+  try {
+    const { request } = admit(body, true, Infinity);
+    if (!database.canReadAfter(request.afterSequence)) {
+      parentPort.postMessage({ id, needsWriter: true });
+      return;
+    }
+    const report = JSON.parse(database.executeSharedRead(atomicBody(request, true), cancellationKey));
+    if (database.hasStoppedRequests() && report.execution.error) failUncertain();
+    if (report.execution.error) fail(report.execution.error.code, report.execution.error.message, 'read-failed');
+    const { sequence: snapshot, reply } = report.execution.result;
+    parentPort.postMessage({ id, result: { ...reply, readVersion: 2, requestId: request.requestId, sequence: snapshot } });
+  } catch (error) {
+    replyWithError(id, 'read', error);
+  }
+}
+
 // Runs the writes at the start of the queue in one durable commit and returns how many it
 // answered. Every request still succeeds or fails on its own. Returns 0 when the first one
 // has to run alone.
@@ -39,7 +65,7 @@ function writeTogether(queue) {
   const writes = [];
   const identities = new Set();
   let position = sequence;
-  if (!fenced) for (const { id, operation, body, cancellationKey } of queue) {
+  if (!database.hasStoppedRequests()) for (const { id, operation, body, cancellationKey } of queue) {
     if (operation !== 'write') break;
     let admitted;
     try { admitted = admit(body, false, position); } catch { break; }
@@ -56,7 +82,7 @@ function writeTogether(queue) {
     report = JSON.parse(database.executeAtomicRequests(writes.map(({ request }) => atomicBody(request, false)), writes.map(({ cancellationKey }) => cancellationKey)));
   } catch (error) { report = { execution: { error: { message: error.message } } }; }
   if (report.execution.error || report.transaction.after !== 'autocommit') {
-    fenced = true;
+    database.stopRequests();
     for (const { id } of writes) parentPort.postMessage({ id, error: { code: 'RDB_STORAGE', message: 'Atomic request outcome is uncertain; close and reconcile the database', outcome: 'unknown' } });
     return writes.length;
   }
@@ -111,14 +137,14 @@ function handle({ id, operation, body, cancellationKey }) {
     if (operation === 'close') {
       for (const key of copies.keys()) cancelOperation(key);
       void Promise.allSettled(copies.values()).then(() => {
-        if (!fenced) try { database.execute('PRAGMA wal_checkpoint(TRUNCATE)', '{}'); } catch {}
+        if (!database.hasStoppedRequests()) try { database.execute('PRAGMA wal_checkpoint(TRUNCATE)', '{}'); } catch {}
         database.close();
         parentPort.postMessage({ id });
         parentPort.close();
       });
       return;
     }
-    if (fenced) fail('RDB_STORAGE', 'Embedded outcome is uncertain; close and reconcile the database', 'unknown');
+    if (database.hasStoppedRequests()) failUncertain();
     if (operation === 'export') {
       // Writes run on this thread, so none commits between the start of the copy's snapshot and reading the sequence.
       const copy = JSON.parse(body);
@@ -144,7 +170,7 @@ function handle({ id, operation, body, cancellationKey }) {
         engineVersion: engine.execution.result.rows[0][0].value,
         journalMode: mode.execution.result.rows[0][0].value,
         capabilities: { readVersion: 2, atomicWrites: true, replayWindow: 64, exactSequenceCondition: true, sequenceScope: 'adapter', replayDurability: 'adapter-lifetime', metadata: true, checkedWork: true, foreignKeys: true },
-        limits: { maxRequestBytes: 8388608, maxStatements: 256, maxRows: 10000, maxResultBytes: 8388608, maxResponseBytes: 16777216, activeRequests: 1, queuedRequests: 32, rowsRead: 1000000, rowMutations: 100000, vmSteps: 10000000 },
+        limits: { maxRequestBytes: 8388608, maxStatements: 256, maxRows: 10000, maxResultBytes: 8388608, maxResponseBytes: 16777216, activeRequests: 1 + workerData.mostReaders, queuedRequests: 32, rowsRead: 1000000, rowMutations: 100000, vmSteps: 10000000 },
       } });
       return;
     }
@@ -157,13 +183,15 @@ function handle({ id, operation, body, cancellationKey }) {
     }
     let result;
     if (!reading && request.ifSequence !== undefined && request.ifSequence !== sequence) {
+      database.countRefusedWrite();
       result = { error: { code: 'RDB_CONFLICT', message: 'Sequence changed; refresh before saving' } };
     } else {
-      const report = JSON.parse(database.executeAtomicRequest(atomicBody(request, reading), cancellationKey));
+      const run = reading ? 'executeAtomicRequest' : 'executeSharedWrite';
+      const report = JSON.parse(database[run](atomicBody(request, reading), cancellationKey));
       if (report.execution.error) {
         const error = report.execution.error;
         if (['RDB_STORAGE', 'RDB_ROLLBACK'].includes(error.code) || report.transaction.after !== 'autocommit') {
-          fenced = true;
+          database.stopRequests();
           fail('RDB_STORAGE', 'Atomic request outcome is uncertain; close and reconcile the database', 'unknown');
         }
         if (reading) fail(error.code, error.message, 'read-failed');
@@ -174,9 +202,17 @@ function handle({ id, operation, body, cancellationKey }) {
     else result = publish(request, hash, result);
     parentPort.postMessage({ id, result });
   } catch (error) {
-    const coded = operation === 'export' ? /^(RDB_[A-Z0-9_]+): (.*)$/s.exec(error.message) : null;
-    parentPort.postMessage({ id, error: { code: coded?.[1] ?? error.code ?? 'RDB_VALIDATION', message: String(coded?.[2] ?? error.message).slice(0, 2048), outcome: error.outcome ?? (operation === 'read' || operation === 'export' ? 'read-failed' : 'unknown') } });
+    replyWithError(id, operation, error);
   }
+}
+
+function replyWithError(id, operation, error) {
+  const coded = operation === 'export' ? /^(RDB_[A-Z0-9_]+): (.*)$/s.exec(error.message) : null;
+  parentPort.postMessage({ id, error: { code: coded?.[1] ?? error.code ?? 'RDB_VALIDATION', message: String(coded?.[2] ?? error.message).slice(0, 2048), outcome: error.outcome ?? (operation === 'read' || operation === 'export' ? 'read-failed' : 'unknown') } });
+}
+
+function failUncertain() {
+  fail('RDB_STORAGE', 'Embedded outcome is uncertain; close and reconcile the database', 'unknown');
 }
 
 function fail(code, message, outcome) {

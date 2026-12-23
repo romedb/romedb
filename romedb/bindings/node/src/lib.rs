@@ -2,7 +2,7 @@ use napi_derive::napi;
 use std::collections::BTreeMap;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Mutex, OnceLock,
+    Arc, Mutex, OnceLock, Weak,
 };
 static NEXT_INTERRUPT: AtomicU64 = AtomicU64::new(1);
 static INTERRUPTS: OnceLock<Mutex<BTreeMap<u64, romedb::InterruptHandle>>> = OnceLock::new();
@@ -75,6 +75,14 @@ pub fn release_cancellation_token(key: String) {
             .remove(&key);
     }
 }
+struct SharedDatabase {
+    database: romedb::Database,
+    reads: romedb::SharedReads,
+}
+static SHARED_DATABASES: Mutex<BTreeMap<u64, Weak<SharedDatabase>>> = Mutex::new(BTreeMap::new());
+fn shared_databases() -> std::sync::MutexGuard<'static, BTreeMap<u64, Weak<SharedDatabase>>> {
+    SHARED_DATABASES.lock().unwrap_or_else(|e| e.into_inner())
+}
 fn error(error: impl std::fmt::Display) -> napi::Error {
     napi::Error::from_reason(error.to_string())
 }
@@ -145,7 +153,7 @@ pub fn vector_from_sparse_entries(
 #[napi]
 pub struct NativeDatabase {
     interrupt_key: u64,
-    inner: Option<(romedb::Connection, romedb::Database)>,
+    inner: Option<(romedb::Connection, Arc<SharedDatabase>)>,
 }
 #[napi]
 impl NativeDatabase {
@@ -180,6 +188,30 @@ impl NativeDatabase {
         } else {
             conn
         };
+        let reads = romedb::SharedReads::new(std::path::Path::new(&path));
+        let shared = Arc::new(SharedDatabase {
+            database: db,
+            reads,
+        });
+        let handle = Self::register(conn, shared.clone())?;
+        shared_databases().insert(handle.interrupt_key, Arc::downgrade(&shared));
+        Ok(handle)
+    }
+    /// Open one more connection to a database that this process has open, for
+    /// `executeSharedRead`. `key` is the `interruptKey` of the handle that opened it.
+    #[napi(factory)]
+    pub fn open_reader(key: String) -> napi::Result<Self> {
+        let shared = shared_databases()
+            .get(&key.parse::<u64>().map_err(error)?)
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| error("database is closed"))?;
+        let conn = shared
+            .reads
+            .open_reader(&shared.database)
+            .map_err(coded_error)?;
+        Self::register(conn, shared)
+    }
+    fn register(conn: romedb::Connection, shared: Arc<SharedDatabase>) -> napi::Result<Self> {
         let interrupt_key = NEXT_INTERRUPT
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
             .map_err(|_| error("interrupt identifiers exhausted"))?;
@@ -189,7 +221,7 @@ impl NativeDatabase {
             .insert(interrupt_key, conn.interrupt_handle());
         Ok(Self {
             interrupt_key,
-            inner: Some((conn, db)),
+            inner: Some((conn, shared)),
         })
     }
     #[napi]
@@ -223,7 +255,56 @@ impl NativeDatabase {
                 .map(JsonText)
         })
     }
-    /// Run several write requests in one durable commit. The result is one outcome
+    /// Run a write request while readers of the same database run.
+    #[napi]
+    pub fn execute_shared_write(
+        &self,
+        body: String,
+        cancellation_key: String,
+    ) -> napi::Result<String> {
+        let token = cancellation_token(&cancellation_key)?;
+        let reads = &self.shared()?.reads;
+        self.report(|connection| {
+            connection
+                .execute_atomic_write_beside_reads(&body, &token, reads)
+                .map(JsonText)
+        })
+    }
+    /// The result has the sequence number of the last write in the snapshot.
+    #[napi]
+    pub fn execute_shared_read(
+        &self,
+        body: String,
+        cancellation_key: String,
+    ) -> napi::Result<String> {
+        let token = cancellation_token(&cancellation_key)?;
+        let reads = &self.shared()?.reads;
+        self.report(|connection| {
+            let read = connection.execute_shared_read(&body, &token, reads)?;
+            let sequence = format!("{{\"sequence\":{},\"reply\":", read.sequence);
+            Ok(JsonText(wrap_json(read.result, &sequence, "}")))
+        })
+    }
+    #[napi]
+    pub fn can_read_after(&self, sequence: f64) -> napi::Result<bool> {
+        Ok(self.shared()?.reads.can_read_after(sequence as u64))
+    }
+    #[napi]
+    pub fn count_refused_write(&self) -> napi::Result<()> {
+        self.shared()?.reads.count_refused_write();
+        Ok(())
+    }
+    /// Refuse all later reads and writes, on every connection.
+    #[napi]
+    pub fn stop_requests(&self) -> napi::Result<()> {
+        self.shared()?.reads.stop();
+        Ok(())
+    }
+    #[napi]
+    pub fn has_stopped_requests(&self) -> napi::Result<bool> {
+        Ok(self.shared()?.reads.is_stopped())
+    }
+    /// Run several write requests in one durable commit, while readers run. The result is one outcome
     /// for each request, or null when they must run one at a time.
     #[napi]
     pub fn execute_atomic_requests(
@@ -239,8 +320,9 @@ impl NativeDatabase {
             .zip(&cancellation_keys)
             .map(|(body, key)| Ok((body, cancellation_token(key)?)))
             .collect::<napi::Result<Vec<_>>>()?;
+        let reads = &self.shared()?.reads;
         self.report(|connection| {
-            let outcomes = connection.execute_atomic_requests(&requests)?;
+            let outcomes = connection.execute_atomic_writes_beside_reads(&requests, reads)?;
             Ok(JsonText(match outcomes {
                 None => "null".into(),
                 Some(outcomes) => {
@@ -535,10 +617,7 @@ impl NativeDatabase {
         empty_tables: Option<Vec<String>>,
         new_identity: Option<bool>,
     ) -> napi::Result<NativeFileExport> {
-        let (_, db) = self
-            .inner
-            .as_ref()
-            .ok_or_else(|| error("database is closed"))?;
+        let db = &self.shared()?.database;
         let token = match cancellation_key {
             Some(key) => cancellations()
                 .lock()
@@ -618,7 +697,14 @@ impl NativeDatabase {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.interrupt_key);
+        shared_databases().remove(&self.interrupt_key);
         self.inner.take();
+    }
+    fn shared(&self) -> napi::Result<&SharedDatabase> {
+        self.inner
+            .as_ref()
+            .map(|(_, shared)| shared.as_ref())
+            .ok_or_else(|| error("database is closed"))
     }
     fn report<T: ResponseJson>(
         &self,

@@ -518,3 +518,156 @@ test('a cancelled write among writes sent together does not undo the others', as
   const rows = (await db.read([{ sql: 'SELECT id FROM data ORDER BY id' }])).results[0].rows.flat();
   assert(rows.includes(1n) && rows.includes(3n));
 });
+
+const SLOW_READ = [{ sql: 'WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 300000) SELECT count(*) FROM t' }];
+
+/** Workers started while a test runs, without the one that writes: [{ thread, key, exited }]. */
+function watchReaders(t) {
+  const threads = [];
+  const add = thread => {
+    const entry = { thread, exited: new Promise(resolve => thread.once('exit', resolve)) };
+    entry.ready = new Promise(resolve => thread.once('message', message => { entry.key = message.key; resolve(); }));
+    threads.push(entry);
+  };
+  process.on('worker', add);
+  t.after(() => process.off('worker', add));
+  return { get writer() { return threads[0]; }, get readers() { return threads.slice(1); } };
+}
+
+async function withReaders(t, count = 3) {
+  const { file, directory } = await fixture(t);
+  const workers = watchReaders(t);
+  const db = await openEmbedded({ path: file, create: true });
+  t.after(() => db.close());
+  while (workers.readers.length < count) {
+    await Promise.all(Array.from({ length: 16 }, () => db.read([{ sql: 'SELECT 1' }])));
+    await Promise.all(workers.readers.map(reader => reader.ready));
+  }
+  return { db, file, directory, workers };
+}
+
+test('a caller that waits for each read gets no extra workers, and reads sent together get at most three', async t => {
+  const { file } = await fixture(t);
+  const workers = watchReaders(t);
+  const db = await openEmbedded({ path: file, create: true });
+  t.after(() => db.close());
+  for (let n = 0; n < 20; n++) await db.read([{ sql: 'SELECT 1' }]);
+  assert.equal(workers.readers.length, 0);
+  for (let n = 0; n < 40; n++) {
+    await Promise.all(Array.from({ length: 16 }, () => db.read([{ sql: 'SELECT 1' }])));
+    await Promise.all(workers.readers.map(reader => reader.ready));
+  }
+  assert.equal(workers.readers.length, 3);
+  assert.equal((await db.info()).limits.activeRequests, 4);
+});
+
+test('a slow read or write does not hold up other reads', async t => {
+  const { db } = await withReaders(t);
+  await db.writeAtomic([{ sql: 'CREATE TABLE data (n INTEGER)' }, { sql: 'INSERT INTO data VALUES (1)' }]);
+  for (const slow of [() => db.read(SLOW_READ), () => db.writeAtomic([{ sql: 'UPDATE data SET n = 2' }, ...SLOW_READ])]) {
+    let finished = false;
+    const pending = slow().then(() => { finished = true; });
+    const before = db.sequence;
+    const reply = await db.read([{ sql: 'SELECT n FROM data' }]);
+    assert.equal(finished, false);
+    assert.deepEqual([reply.results[0].rows[0][0], reply.sequence], [1n, before]);
+    await pending;
+  }
+  assert.equal((await db.read([{ sql: 'SELECT n FROM data' }])).results[0].rows[0][0], 2n);
+});
+
+test('reads beside writes report the sequence of their snapshot and see every write before afterSequence', async t => {
+  const { db, file } = await withReaders(t);
+  const other = await openEmbedded({ path: file });
+  t.after(() => other.close());
+  await db.writeAtomic([{ sql: 'CREATE TABLE counter (n INTEGER)' }, { sql: 'INSERT INTO counter VALUES (1)' }]);
+  let writing = true, reads = 0;
+  const readers = Array.from({ length: 8 }, async (_, index) => {
+    const client = index % 2 ? db : other;
+    while (writing) {
+      const afterSequence = db.sequence;
+      const { sequence, results: [first, second] } = await client.read([{ sql: 'SELECT n FROM counter' }, { sql: 'SELECT n FROM counter' }], { afterSequence });
+      assert.equal(first.rows[0][0], BigInt(sequence));
+      assert.deepEqual(second.rows, first.rows);
+      assert(sequence >= afterSequence);
+      reads++;
+    }
+  });
+  const count = { sql: 'UPDATE counter SET n = n + 1' };
+  for (let round = 0; round < 60; round++) {
+    const extra = round % 20 === 0 ? [{ sql: `CREATE TABLE extra${round}` }] : round % 20 === 10 ? [{ sql: `INSERT INTO collection${round} {n: 1}` }] : [];
+    await Promise.all([db.writeAtomic([count]), db.writeAtomic([...extra, count]), db.writeAtomic([count])]);
+  }
+  writing = false;
+  await Promise.all(readers);
+  assert.equal(db.sequence, 181);
+  assert(reads > 100, `${reads} reads`);
+});
+
+test('a read after the sequence of a write that is still queued waits for that write', async t => {
+  const { db } = await withReaders(t);
+  await db.writeAtomic([{ sql: 'CREATE TABLE data (n INTEGER)' }]);
+  const write = db.writeAtomic([...SLOW_READ, { sql: 'INSERT INTO data VALUES (1)' }]);
+  const reply = await db.read([{ sql: 'SELECT n FROM data' }], { afterSequence: 2 });
+  assert.deepEqual([reply.results[0].rows, reply.sequence], [[[1n]], 2]);
+  await write;
+  await assert.rejects(db.read([{ sql: 'SELECT 1' }], { afterSequence: 3 }), { code: 'RDB_CONFLICT', outcome: 'read-failed' });
+  await assert.rejects(Promise.all([db.read(SLOW_READ), db.read([{ sql: 'SELECT 1' }], { afterSequence: 3 })]), { code: 'RDB_CONFLICT', outcome: 'read-failed' });
+  await assert.rejects(Promise.all([db.read(SLOW_READ), db.read([{ sql: 'DELETE FROM data' }])]), { code: 'RDB_UNSUPPORTED', outcome: 'read-failed' });
+});
+
+test('reads that run together see the temporary tables of the database', async t => {
+  const { db } = await withReaders(t);
+  await db.writeAtomic([{ sql: 'CREATE TABLE temp.scratch (n INTEGER)' }, { sql: 'INSERT INTO scratch VALUES (7)' }]);
+  const replies = await Promise.all(Array.from({ length: 16 }, () => db.read([{ sql: 'SELECT n FROM scratch' }])));
+  assert.deepEqual(replies.map(({ results }) => results[0].rows[0][0]), Array(16).fill(7n));
+});
+
+test('cancelling a read on one worker leaves the others running, and close cancels them all', async t => {
+  const { db, file } = await withReaders(t);
+  const endless = [{ sql: 'WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t) SELECT count(*) FROM t WHERE n < 0' }];
+  const controllers = Array.from({ length: 4 }, () => new AbortController());
+  const reads = controllers.map(({ signal }) => db.read(endless, { signal, timeoutMs: 60_000 }).then(() => 'finished', error => [error.code, error.outcome]));
+  controllers[1].abort();
+  assert.deepEqual(await reads[1], ['RDB_CANCELLED', 'read-failed']);
+  assert.equal((await db.read([{ sql: 'SELECT 1' }])).results[0].rows[0][0], 1n);
+  const timedOut = await db.read(endless, { timeoutMs: 50 }).catch(error => error);
+  assert.equal(timedOut.code, 'RDB_CANCELLED');
+  assert.deepEqual(await openInChild(file), { code: 2, output: 'RDB_BUSY' });
+  await db.close();
+  for (const read of reads) assert.equal((await read)[1], 'read-failed');
+  assert.deepEqual(await openInChild(file), { code: 0, output: 'opened' });
+});
+
+test('a commit that is not confirmed stops the requests on every worker', async t => {
+  const { db, file, workers } = await withReaders(t);
+  const { NativeDatabase } = require('./native.cjs');
+  const reader = NativeDatabase.openReader(workers.writer.key);
+  try { reader.stopRequests(); } finally { reader.close(); }
+  const write = () => db.writeAtomic([{ sql: 'CREATE TABLE data' }]);
+  const outcomes = await Promise.allSettled([write(), write(), ...Array.from({ length: 16 }, () => db.read([{ sql: 'SELECT 1' }]))]);
+  assert.deepEqual(outcomes.map(({ reason }) => [reason?.code, reason?.outcome]), [...Array(2).fill(['RDB_STORAGE', 'unknown']), ...Array(16).fill(['RDB_STORAGE', 'read-failed'])]);
+  await db.close();
+  assert.deepEqual(await openInChild(file), { code: 0, output: 'opened' });
+});
+
+test('read workers that have nothing to do stop, and start again', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] });
+  const { db, workers } = await withReaders(t);
+  t.mock.timers.tick(20_000);
+  await Promise.all(Array.from({ length: 4 }, () => db.read([{ sql: 'SELECT 1' }])));
+  assert.equal(workers.readers.length, 3);
+  t.mock.timers.tick(40_000);
+  await Promise.all(workers.readers.map(reader => reader.exited));
+  while (workers.readers.length < 4) await Promise.all(Array.from({ length: 4 }, () => db.read([{ sql: 'SELECT 1' }])));
+});
+
+test('a read worker that fails rejects its reads and the database keeps working', async t => {
+  const { db, workers } = await withReaders(t);
+  const reads = Promise.allSettled(Array.from({ length: 4 }, () => db.read(SLOW_READ)));
+  await workers.readers[0].thread.terminate();
+  const failed = (await reads).filter(({ status }) => status === 'rejected');
+  assert.deepEqual(failed.map(({ reason }) => [reason.code, reason.outcome]), [['RDB_TRANSPORT', 'read-failed']]);
+  assert.equal((await db.writeAtomic([{ sql: 'CREATE TABLE data' }])).sequence, 1);
+  assert.equal((await db.read([{ sql: 'SELECT 1' }])).results[0].rows[0][0], 1n);
+});
