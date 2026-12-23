@@ -1,5 +1,6 @@
 //! Embedded RomeDB frontend over the pinned Turso engine.
 mod ann;
+mod ann_distance;
 mod array_predicate;
 mod budget;
 mod bundled;
