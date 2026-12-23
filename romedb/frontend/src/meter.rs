@@ -749,11 +749,9 @@ impl Connection {
         params: &[crate::EngineValue],
         maintenance: bool,
     ) -> Result<Vec<Vec<crate::EngineValue>>> {
-        let mut statement = self.prepare(sql)?;
-        for (i, value) in params.iter().enumerate() {
-            statement.bind_at(std::num::NonZeroUsize::new(i + 1).unwrap(), value.clone())?;
-        }
-        self.meter_statement_attributed(&mut statement, maintenance, crate::collect_rows)
+        self.with_kept_statement(sql, params, |statement| {
+            self.meter_statement_attributed(statement, maintenance, crate::collect_rows)
+        })
     }
 
     fn metered_record(

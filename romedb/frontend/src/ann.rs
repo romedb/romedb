@@ -39,7 +39,7 @@ fn invalid(message: &str) -> Error {
 fn stored(message: &str) -> Error {
     Error::Storage(format!("vector index: {message}"))
 }
-fn native(error: impl std::fmt::Display) -> Error {
+pub(crate) fn native(error: impl std::fmt::Display) -> Error {
     stored(&error.to_string())
 }
 fn integer(value: &EngineValue) -> Result<i64> {
@@ -291,7 +291,7 @@ impl Connection {
             {
                 return Err(stored("graph checksum mismatch"));
             }
-            let graph = index.config()?.graph()?;
+            let mut graph = index.config()?.graph()?;
             graph.load_from_buffer(bytes).map_err(native)?;
             if graph.dimensions() != index.config()?.dimensions
                 || graph.scalar_kind() != index.config()?.scalar_kind()
@@ -305,6 +305,7 @@ impl Connection {
             {
                 return Err(stored("graph metadata mismatch"));
             }
+            crate::ann_distance::use_wide_registers(&mut graph)?;
             graph
                 .reserve_capacity_and_threads(graph.capacity(), 1)
                 .map_err(native)?;
@@ -509,7 +510,8 @@ impl Connection {
         ] {
             self.run(&ddl, &[])?;
         }
-        let graph = index.config()?.graph()?;
+        let mut graph = index.config()?.graph()?;
+        crate::ann_distance::use_wide_registers(&mut graph)?;
         let count = self.run(
             &format!("SELECT count(*) FROM {}", quote(&collection.storage)),
             &[],

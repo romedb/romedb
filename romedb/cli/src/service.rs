@@ -181,10 +181,16 @@ fn stop_request() -> std::io::Result<impl std::future::Future<Output = ()>> {
     })
 }
 
+/// The parser moves to a new 32 MiB stack when less than 16 MiB of its thread's stack is
+/// left, and each move maps and unmaps that memory. With this size a request stays on its
+/// thread. The system gives a thread only the part of its stack that it uses.
+const THREAD_STACK_BYTES: usize = 24 * 1024 * 1024;
+
 fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(36)
+        .thread_stack_size(THREAD_STACK_BYTES)
         .enable_all()
         .build()
 }

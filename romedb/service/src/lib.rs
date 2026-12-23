@@ -71,6 +71,7 @@ pub struct DatabaseService {
     schema: RwLock<()>,
     schema_changes_waiting: AtomicUsize,
     admission: Arc<Admission>,
+    idle: IdleConnections,
     fenced: Arc<AtomicBool>,
     path: PathBuf,
     folder: PathBuf,
@@ -85,6 +86,11 @@ pub struct FileDownload {
     pub sequence: u64,
     pub database_id: String,
 }
+
+/// Request connections kept open for the next request. Opening one costs more than a
+/// short statement: it registers every function, checks the catalog, and on its first
+/// transaction creates and syncs the connection's own temporary database.
+type IdleConnections = Arc<Mutex<Vec<Connection>>>;
 
 struct Publication {
     connection: Connection,
@@ -205,6 +211,7 @@ impl DatabaseService {
             schema: RwLock::new(()),
             schema_changes_waiting: AtomicUsize::new(0),
             admission: Arc::default(),
+            idle: Arc::default(),
             fenced: Arc::default(),
             path,
             folder,
@@ -245,7 +252,7 @@ impl DatabaseService {
         let scope = self.connection()?;
         scope.begin(false)?;
         let operation = (|| {
-            let sequence = scope.connection.service_catalog()?.sequence;
+            let sequence = scope.connection().service_catalog()?.sequence;
             if request.after_sequence > sequence {
                 return Err(Error::new(
                     "RDB_CONFLICT",
@@ -254,7 +261,7 @@ impl DatabaseService {
             }
             let mut budget = request.budget()?;
             let results = execute(
-                &scope.connection,
+                scope.connection(),
                 &statements,
                 &mut budget,
                 &CancellationToken::with_deadline(started),
@@ -383,7 +390,7 @@ impl DatabaseService {
         self.check_fence()?;
         let scope = self.connection()?;
         scope.begin(false)?;
-        let outcome = read(&scope.connection);
+        let outcome = read(scope.connection());
         scope.rollback()?;
         outcome
     }
@@ -414,9 +421,11 @@ impl DatabaseService {
             }
         }
         let _schema = self.exclusive_schema(started)?;
-        Ok(self
-            .query_locked(&request, &hash, &statements, started, true, host)?
-            .expect("an exclusive transaction never asks for another exclusive retry"))
+        let outcome = self.query_locked(&request, &hash, &statements, started, true, host);
+        // A schema change can also be a temporary table or view, which belongs to the
+        // connection that made it and must not reach a later request.
+        self.close_idle_connections();
+        Ok(outcome?.expect("an exclusive transaction never asks for another exclusive retry"))
     }
 
     fn query_locked(
@@ -469,12 +478,12 @@ impl DatabaseService {
             budget = request.budget()?;
             self.check_fence()?;
             let scope = self.connection()?;
-            scope.connection.set_host_access(host);
+            scope.connection().set_host_access(host);
             scope.begin(schema_change)?;
-            let snapshot = scope.connection.service_catalog()?.sequence;
+            let snapshot = scope.connection().service_catalog()?.sequence;
             let result =
                 scope
-                    .connection
+                    .connection()
                     .execute_request_statements(statements, &mut budget, &token);
             if !schema_change
                 && result
@@ -523,7 +532,7 @@ impl DatabaseService {
                 &json!({"requestId":request.request_id,"sequence":publication.sequence+1,"results":results,"executionWork":budget}),
             )?;
             if scope
-                .connection
+                .connection()
                 .publish_service_receipt(publication.sequence, &request.request_id, hash, &response)
                 .is_err()
             {
@@ -625,6 +634,24 @@ impl DatabaseService {
     }
 
     fn connection(&self) -> Result<Scope> {
+        let idle = self
+            .idle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .pop();
+        let connection = match idle {
+            Some(connection) => connection,
+            None => self.open_connection()?,
+        };
+        connection.forget_previous_request();
+        Ok(Scope {
+            connection: Some(connection),
+            idle: self.idle.clone(),
+            fenced: self.fenced.clone(),
+        })
+    }
+
+    fn open_connection(&self) -> Result<Connection> {
         let connection = self
             .database
             .connect()?
@@ -633,10 +660,17 @@ impl DatabaseService {
                 max_payload_bytes: 64 * 1024 * 1024,
             });
         connection.execute("PRAGMA foreign_keys=ON", &Parameters::new())?;
-        Ok(Scope {
-            connection,
-            fenced: self.fenced.clone(),
-        })
+        Ok(connection)
+    }
+
+    fn close_idle_connections(&self) {
+        let idle = std::mem::take(
+            &mut *self
+                .idle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        drop(idle);
     }
 
     fn check_fence(&self) -> Result<()> {
@@ -702,6 +736,7 @@ impl DatabaseService {
         let deadline = Instant::now() + SHUTDOWN_CHECKPOINT_WAIT;
         let _schema = self.exclusive_schema(deadline)?;
         let _publication = self.lock_before(deadline, || self.publication.try_lock())?;
+        self.close_idle_connections();
         let connection = self.database.connect()?;
         let result = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)", &Parameters::new())?;
         if result.rows.first().and_then(|row| row.first()) != Some(&romedb::Value::Integer(0)) {
@@ -714,13 +749,23 @@ impl DatabaseService {
     }
 }
 
+/// Idle connections kept at most: one for each request that can run at a time.
+const MOST_IDLE_CONNECTIONS: usize = ACTIVE_SLOTS;
+
 struct Scope {
-    connection: Connection,
+    /// Present until the scope is dropped.
+    connection: Option<Connection>,
+    idle: IdleConnections,
     fenced: Arc<AtomicBool>,
 }
 impl Scope {
+    fn connection(&self) -> &Connection {
+        self.connection
+            .as_ref()
+            .expect("a scope holds its connection until it is dropped")
+    }
     fn begin(&self, schema_change: bool) -> Result<()> {
-        self.connection.execute(
+        self.connection().execute(
             if schema_change {
                 "BEGIN IMMEDIATE"
             } else {
@@ -731,13 +776,13 @@ impl Scope {
         Ok(())
     }
     fn commit(&self) -> Result<()> {
-        self.connection.execute("COMMIT", &Parameters::new())?;
+        self.connection().execute("COMMIT", &Parameters::new())?;
         Ok(())
     }
     fn rollback(&self) -> Result<()> {
-        if self.connection.transaction_state() == TransactionState::Active
+        if self.connection().transaction_state() == TransactionState::Active
             && self
-                .connection
+                .connection()
                 .execute("ROLLBACK", &Parameters::new())
                 .is_err()
         {
@@ -754,6 +799,17 @@ impl Drop for Scope {
     fn drop(&mut self) {
         if let Err(error) = self.rollback() {
             eprintln!("romedb-service: {}: {}", error.code, error.message);
+            return;
+        }
+        if std::thread::panicking() || self.fenced.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut idle = self
+            .idle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if idle.len() < MOST_IDLE_CONNECTIONS {
+            idle.extend(self.connection.take());
         }
     }
 }
@@ -803,7 +859,7 @@ mod tests {
         scope.begin(false).unwrap();
         let started = Instant::now();
         let error = execute(
-            &scope.connection,
+            scope.connection(),
             &statements,
             &mut request.budget().unwrap(),
             &CancellationToken::with_deadline(started + Duration::from_millis(20)),
@@ -813,10 +869,59 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
         scope.rollback().unwrap();
         scope
-            .connection
+            .connection()
             .execute("SELECT 1", &Parameters::new())
             .unwrap();
         assert_eq!(service.info().unwrap()["sequence"], 0);
+    }
+
+    #[test]
+    fn requests_reuse_a_connection_that_keeps_nothing_of_the_request_before() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = DatabaseService::create(&directory.path().join("app.romedb")).unwrap();
+        let idle = || service.idle.lock().unwrap().len();
+        let write = |id: &str, after: u64, sql: &str| {
+            let reply = service
+                .query(
+                    &json!({"requestId":id,"afterSequence":after,"statements":[{"sql":sql}]})
+                        .to_string(),
+                )
+                .unwrap();
+            serde_json::from_str::<Value>(&reply).unwrap()
+        };
+        let read = |id: &str, sql: &str| {
+            let reply = service.read(&json!({"readVersion":2,"requestId":id,"afterSequence":0,"statements":[{"sql":sql}]}).to_string());
+            reply.map(|reply| serde_json::from_str::<Value>(&reply).unwrap())
+        };
+        write("table", 0, "CREATE TABLE rows (id INTEGER PRIMARY KEY)");
+        assert_eq!(idle(), 0, "a schema change closes the idle connections");
+        let reply = write("insert", 1, "INSERT INTO rows VALUES (41)");
+        assert!(reply["error"].is_null(), "{reply}");
+        assert_eq!(idle(), 1);
+
+        let fresh = service.open_connection().unwrap();
+        let counters = "SELECT last_insert_rowid(), changes(), total_changes()";
+        let expected = fresh.execute(counters, &Parameters::new()).unwrap().rows;
+        let scope = service.connection().unwrap();
+        assert_eq!(idle(), 0, "the kept connection is in use");
+        let reused = scope.connection().execute(counters, &Parameters::new());
+        assert_eq!(reused.unwrap().rows, expected);
+        scope.connection().set_host_access(true);
+        scope.begin(false).unwrap();
+        drop(scope);
+        let scope = service.connection().unwrap();
+        assert!(!scope.connection().host_access());
+        assert_eq!(
+            scope.connection().transaction_state(),
+            TransactionState::Autocommit
+        );
+        drop(scope);
+
+        assert!(read("bad", "SELECT nothing FROM nowhere").is_err());
+        assert!(read("good", "SELECT id FROM rows").is_ok());
+        assert_eq!(idle(), 1);
+        service.checkpoint_for_shutdown().unwrap();
+        assert_eq!(idle(), 0);
     }
 
     #[test]
@@ -848,7 +953,7 @@ mod tests {
         scope.begin(false).unwrap();
         assert_eq!(
             scope
-                .connection
+                .connection()
                 .execute("SELECT n FROM rows", &Parameters::new())
                 .unwrap()
                 .rows,
@@ -864,13 +969,13 @@ mod tests {
         assert!(reply["error"].is_null(), "{reply}");
         assert_eq!(
             scope
-                .connection
+                .connection()
                 .execute("SELECT n FROM rows", &Parameters::new())
                 .unwrap()
                 .rows,
             vec![vec![romedb::Value::Integer(0)]]
         );
-        assert_eq!(scope.connection.service_catalog().unwrap().sequence, 1);
+        assert_eq!(scope.connection().service_catalog().unwrap().sequence, 1);
         let (finished, result) = std::sync::mpsc::channel();
         let schema = {
             let service = service.clone();

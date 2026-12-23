@@ -1533,7 +1533,7 @@ impl Connection {
         let mut key_budget = self.write_buffer_budget()?;
         let mut rows = Vec::new();
         for row in candidates {
-            if self.engine.should_interrupt_for_progress(0, 1) {
+            if self.engine.should_interrupt_for_progress(0, u64::MAX) {
                 return Err(Error::Engine(turso_core::LimboError::Interrupt));
             }
             let Some(Value::Object(document)) = row.first() else {

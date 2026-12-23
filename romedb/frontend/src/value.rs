@@ -86,6 +86,11 @@ impl Value {
         let payload = bytes
             .strip_prefix(b"RDB\x01")
             .ok_or_else(|| Error::Storage("unknown value format".into()))?;
+        if let Some(bytes) = field::vector(payload) {
+            let value = Self::Vector(bytes);
+            value.validate()?;
+            return Ok(value);
+        }
         let input = std::str::from_utf8(payload)
             .map_err(|error| Error::Storage(format!("invalid value UTF-8: {error}")))?;
         let value: Self = crate::decode_wire_json(input)?;
@@ -518,6 +523,32 @@ mod field {
         ])))
     }
 
+    /// The bytes of a vector exactly as `encode` writes them: a list of numbers without
+    /// spaces, signs or leading zeros. A search decodes every candidate, and the JSON
+    /// decoder takes several steps for each of the 1,536 bytes of a common embedding.
+    /// Anything else returns `None` and is decoded.
+    pub(super) fn vector(text: &[u8]) -> Option<Vec<u8>> {
+        let mut rest = text
+            .strip_prefix(b"{\"type\":\"Vector\",\"value\":[")?
+            .strip_suffix(b"]}")?;
+        let mut bytes = Vec::with_capacity(rest.len() / 2 + 1);
+        loop {
+            let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+            if !(1..=3).contains(&digits) || (digits > 1 && rest[0] == b'0') {
+                return None;
+            }
+            let number = rest[..digits]
+                .iter()
+                .fold(0u16, |number, digit| number * 10 + u16::from(digit - b'0'));
+            bytes.push(u8::try_from(number).ok()?);
+            match rest.get(digits) {
+                None => return Some(bytes),
+                Some(b',') => rest = &rest[digits + 1..],
+                Some(_) => return None,
+            }
+        }
+    }
+
     /// Null, boolean, integer, number and escape-free string members, parsed
     /// without the JSON decoder. Anything else returns `None` and is decoded.
     pub(super) fn scalar(text: &[u8]) -> Option<Value> {
@@ -578,11 +609,11 @@ mod field {
     fn string_end(bytes: &[u8], mut at: usize) -> Option<usize> {
         at += 1;
         loop {
-            match *bytes.get(at)? {
-                b'"' => return Some(at + 1),
-                b'\\' => at += 2,
-                _ => at += 1,
+            at += memchr::memchr2(b'"', b'\\', bytes.get(at..)?)?;
+            if bytes[at] == b'"' {
+                return Some(at + 1);
             }
+            at += 2;
         }
     }
 
@@ -800,6 +831,24 @@ mod field {
                     Some(Field::Missing),
                     "{key}"
                 );
+            }
+        }
+
+        #[test]
+        fn vectors_decode_directly_only_in_the_written_form() {
+            let components = (0..256).map(|n| f32::from_le_bytes([n as u8, 255, 7, 63]));
+            let vector = Value::vector32(&components.collect::<Vec<_>>()).unwrap();
+            let encoded = vector.encode().unwrap();
+            let Value::Vector(bytes) = &vector else {
+                panic!("expected a vector");
+            };
+            assert_eq!(super::vector(&encoded[4..]).as_ref(), Some(bytes));
+            assert_eq!(Value::decode(&encoded).unwrap(), vector);
+            for list in [
+                "", "1,", ",1", "01", "256", "1000", "-1", "1 ", "1.0", "1,,2",
+            ] {
+                let text = format!("{{\"type\":\"Vector\",\"value\":[{list}]}}");
+                assert_eq!(super::vector(text.as_bytes()), None, "{list}");
             }
         }
 

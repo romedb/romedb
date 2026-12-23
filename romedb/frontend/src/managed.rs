@@ -82,6 +82,16 @@ impl Connection {
     pub fn host_access(&self) -> bool {
         self.host_access.load(Ordering::Relaxed)
     }
+    /// Prepare a connection that a host keeps between requests for its next one:
+    /// customer access, no commit tag, and change counters as on a new connection.
+    pub fn forget_previous_request(&self) {
+        self.set_host_access(false);
+        self.set_file_access(true, true);
+        self.take_file_changes();
+        self.engine
+            .set_mvcc_log_meta("romedb.commit_tag".into(), None);
+        self.engine.reset_change_counters();
+    }
     /// Says what the customer credential behind this connection may do to file rows:
     /// change their display fields (`write`) and delete them (`delete`). Both are
     /// allowed until a host says otherwise. Host access is not affected.

@@ -179,6 +179,11 @@ replay. A fenced service skips that checkpoint and keeps the log for recovery. W
 the service runs, the engine checkpoints automatically when the log passes about
 4 MB, so the log does not grow without bound between restarts.
 
+A client can send many requests on one HTTP connection. The service closes a
+connection that waits more than 5 seconds for its next request, and says so with
+`keep-alive: timeout=5`. An error reply, and every reply while half of the 64
+connection places are taken, closes its connection.
+
 Each statement has SQL and an optional typed `params` map. Accept 1–32 statements.
 Each SQL field contains one statement; the backend validates it with the RomeQL
 parser. The Studio editor uses the parser to produce the statement list. There
@@ -187,7 +192,9 @@ non-atomic `executeBatch` operation or give it implicit atomic behavior.
 
 The native-only entry `@romedb/node/embedded-client` exports
 `openEmbedded({ path })` and the same client types. It implements the new methods
-with one operation on one native worker connection per batch. It enforces the same value/row limits
+with one operation on one native worker connection per batch. Writes that wait while
+another request runs can share one durable commit. Each keeps its own outcome, limits
+and sequence number, and none is answered before that commit. It enforces the same value/row limits
 and rejects user transaction control inside managed operations. It requires no
 token or service. Embedded recovery is scoped to that adapter and its lifetime;
 cross-process durable replay belongs to the service and Cloud.

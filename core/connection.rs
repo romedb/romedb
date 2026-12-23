@@ -2726,6 +2726,14 @@ impl Connection {
         self.total_changes.fetch_add(num_changes, Ordering::SeqCst);
     }
 
+    /// Make `last_insert_rowid()`, `changes()` and `total_changes()` read as on a
+    /// new connection, for a host that gives one connection to several callers.
+    pub fn reset_change_counters(&self) {
+        self.last_insert_rowid.store(0, Ordering::SeqCst);
+        self.changes.store(0, Ordering::SeqCst);
+        self.total_changes.store(0, Ordering::SeqCst);
+    }
+
     pub fn set_changes(&self, num_changes: i64) {
         self.changes.store(num_changes, Ordering::SeqCst);
     }
