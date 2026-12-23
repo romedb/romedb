@@ -271,7 +271,7 @@ version that wrote the file header. Neither is a RomeDB release.
 
 ## Bundled string functions
 
-The 2.1 candidate embeds fixed JavaScript source through pinned `rquickjs = 0.13.0` (MSRV 1.87), bundling QuickJS-NG 0.16.2. See [the dependency review](dependency-security.md) for the runtime update. The public catalog currently contains:
+The 2.1 candidate embeds fixed JavaScript source through pinned `rquickjs = 0.15.0` (MSRV 1.87), bundling QuickJS-NG 0.18.0. See [the dependency review](dependency-security.md) for the runtime update. The public catalog currently contains:
 
 | Function | Contract |
 | --- | --- |

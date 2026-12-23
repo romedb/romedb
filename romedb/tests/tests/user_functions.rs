@@ -29,7 +29,7 @@ fn patched_runtime_preserves_rope_json_indentation() {
     };
     assert_eq!(
         info.get("runtime"),
-        Some(&Value::String("quickjs-ng-0.16.2-rquickjs-0.13.0".into()))
+        Some(&Value::String("quickjs-ng-0.18.0-rquickjs-0.15.0".into()))
     );
 }
 #[test]

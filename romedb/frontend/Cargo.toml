@@ -1,6 +1,6 @@
 [package]
 name = "romedb"
-version = "0.2.36"
+version = "0.2.37"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -14,7 +14,7 @@ thiserror.workspace = true
 turso_parser = { path = "../../sqlite/parser" }
 turso_ext = { path = "../../extensions/core" }
 
-rquickjs = { version = "=0.13.0", default-features = false, features = ["std"] }
+rquickjs = { version = "=0.15.0", default-features = false, features = ["std"] }
 
 stacker = "=0.1.22"
 
@@ -30,4 +30,4 @@ memchr = "=2.7.6"
 # Windows built with LLVM MinGW (x86_64-pc-windows-gnullvm): rquickjs ships bindings for
 # the gnu and msvc targets only, so they are generated at build time for this one.
 [target.'cfg(all(windows, target_env = "gnu", target_abi = "llvm"))'.dependencies]
-rquickjs = { version = "=0.13.0", default-features = false, features = ["std", "bindgen"] }
+rquickjs = { version = "=0.15.0", default-features = false, features = ["std", "bindgen"] }

@@ -1,8 +1,8 @@
 {
-  "review_date": "2026-10-13",
+  "review_date": "2026-12-23",
   "quickjs": {
-    "crate": "rquickjs-sys 0.13.0",
-    "bundled_version": "0.16.2",
+    "crate": "rquickjs-sys 0.15.0",
+    "bundled_version": "0.18.0",
     "version_source": "quickjs/quickjs.h",
     "advisory_endpoint": "https://api.github.com/repos/quickjs-ng/quickjs/security-advisories",
     "advisories": [
@@ -192,7 +192,12 @@
           }
         ]
       }
-    ]
+    ],
+    "snapshot_fixes": {
+      "advisory": "RUSTSEC-2026-0709",
+      "url": "https://rustsec.org/advisories/RUSTSEC-2026-0709.html",
+      "note": "rquickjs-sys 0.15.0 vendors a QuickJS-NG snapshot with six memory-safety fixes that no tagged QuickJS-NG release has. The version number alone does not show them."
+    }
   },
   "usearch": {
     "version": "2.26.2",
@@ -237,5 +242,5 @@
       "totalDependencies": 1
     }
   },
-  "review_scope": "Advisory identities and affected/patched ranges retrieved again on 2026-10-13; bundled dependency versions unchanged. QuickJS-NG lists the same ten advisories and USearch none. SQLite lists CVE-2026-51296, -51297, -51300, -51302, -51303 and -51304 as not bugs in SQLite."
+  "review_scope": "The QuickJS-NG advisories were retrieved again on 2026-12-23: the same ten, all fixed before 0.18.0. The USearch and SQLite versions are unchanged, and their advisories were not retrieved again. Advisory identities and affected/patched ranges retrieved again on 2026-10-13; bundled dependency versions unchanged. QuickJS-NG lists the same ten advisories and USearch none. SQLite lists CVE-2026-51296, -51297, -51300, -51302, -51303 and -51304 as not bugs in SQLite."
 }

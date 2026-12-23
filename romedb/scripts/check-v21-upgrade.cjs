@@ -136,7 +136,7 @@ if (!phase) {
     assert.deepEqual(db.exactlyOne("SELECT relation::fetch(users:alice,'documents',10)")[0], [documents[0]]);
     if (!old) {
       assert.deepEqual(db.all('SELECT app::rope()'), [['{\nAAAAAAAAAA"value": 1\n}']]);
-      assert.equal(db.exactlyOne('INFO FOR FUNCTION app::normalize')[0].runtime, 'quickjs-ng-0.16.2-rquickjs-0.13.0');
+      assert.equal(db.exactlyOne('INFO FOR FUNCTION app::normalize')[0].runtime, 'quickjs-ng-0.18.0-rquickjs-0.15.0');
       assert.deepEqual(db.exactlyOne('SELECT posts.*.* FROM users WHERE id=users:alice')[0], documents);
     }
     assert.throws(() => db.execute("UPDATE docs:a {title:''}"));

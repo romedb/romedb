@@ -4,7 +4,7 @@ Generated from the pinned Cargo dependency inventory and checksummed source arch
 
 This is a partial notice collection. It supplements LICENSE.md and THIRD_PARTY_NOTICES.md. Inline attributions, unconventional filenames and other bundled components require further review before a complete distribution-notice claim.
 
-Target: `x86_64-unknown-linux-gnu`. Cargo.lock SHA-256: `5590b8bef0eb3b256cc685dbf75b34d6ec81a7bbfc91d7a03e3cf71ac877825e`.
+Target: `x86_64-unknown-linux-gnu`. Cargo.lock SHA-256: `80f195ac7664ab6437240ec0a39939e04b5f46edddd6bb6d9a6635a2a81e798f`.
 
 ## Packages without collected archive or supplemental texts
 
@@ -660,25 +660,26 @@ Target: `x86_64-unknown-linux-gnu`. Cargo.lock SHA-256: `5590b8bef0eb3b256cc685d
 - `LICENSE-APACHE`: [source text a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2](#text-a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2)
 - `LICENSE-MIT`: [source text 42d3bf7e7d4d49d72c0555d14ed99c3ee7ce9ce3cbffbc38bbafe8c103f50969](#text-42d3bf7e7d4d49d72c0555d14ed99c3ee7ce9ce3cbffbc38bbafe8c103f50969)
 
-### romedb-protocol 0.2.36
+### romedb-protocol 0.2.37
 - Workspace `LICENSE.md`: [source text b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5](#text-b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5)
 
-### romedb-python 0.2.36
+### romedb-python 0.2.37
 - Workspace `LICENSE.md`: [source text b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5](#text-b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5)
 
-### romedb 0.2.36
+### romedb 0.2.37
 - Workspace `LICENSE.md`: [source text b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5](#text-b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5)
 
-### romeql-parser 0.2.36
+### romeql-parser 0.2.37
 - Workspace `LICENSE.md`: [source text b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5](#text-b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5)
 
-### rquickjs-core 0.13.0
-- Repository source [https://raw.githubusercontent.com/DelSkayn/rquickjs/f3039c8d931417049ce6133b3ff4550ca38438a5/LICENSE](https://raw.githubusercontent.com/DelSkayn/rquickjs/f3039c8d931417049ce6133b3ff4550ca38438a5/LICENSE): [source text 976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70](#text-976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70)
+### rquickjs-core 0.15.0
+- Repository source [https://raw.githubusercontent.com/DelSkayn/rquickjs/65683b3eb73a1818287357ddf2c3fddd23d281d4/LICENSE](https://raw.githubusercontent.com/DelSkayn/rquickjs/65683b3eb73a1818287357ddf2c3fddd23d281d4/LICENSE): [source text 976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70](#text-976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70)
 
-### rquickjs-sys 0.13.0
+### rquickjs-sys 0.15.0
 - `quickjs/LICENSE`: [source text 96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171](#text-96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171)
+- `vendor/wasi-libc/NOTICE.md`: [source text 0a0e814a210338c57b9d65eb516546045c0ca8caa308bf29aa3736236b08346b](#text-0a0e814a210338c57b9d65eb516546045c0ca8caa308bf29aa3736236b08346b)
 
-### rquickjs 0.13.0
+### rquickjs 0.15.0
 - `LICENSE`: [source text 976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70](#text-976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70)
 
 ### rustc-hash 2.1.1
@@ -1824,6 +1825,37 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+<a id="text-0a0e814a210338c57b9d65eb516546045c0ca8caa308bf29aa3736236b08346b"></a>
+
+## Source text 0a0e814a210338c57b9d65eb516546045c0ca8caa308bf29aa3736236b08346b
+
+# Vendored wasi-libc
+
+`include/` and `lib/libc.a` in this directory are vendored from the
+wasi-sdk-24 release (`wasi-sysroot-24.0.tar.gz`,
+sha256 `35172f7d2799485b15a46b1d87f50a585d915ec662080f005d99153a50888f08`)
+by `scripts/vendor-wasm-libc.sh`. Do not hand-edit them; re-run the script.
+
+- `lib/libc.a`: the wasm32-wasi build of wasi-libc, unmodified.
+- `include/`: the subset of wasi-libc's public headers that quickjs's C
+  sources need to compile against `libc.a` for `wasm32-unknown-unknown`.
+  `wasi/api.h` carries one commented-out `#error` (see the patch step in
+  `vendor-wasm-libc.sh`) so it can be included outside an actual wasi
+  target; the rest are otherwise unmodified aside from the provenance
+  comment the script prepends to each file.
+
+wasi-libc is licensed MIT / Apache-2.0 WITH LLVM-exception / Apache-2.0
+(https://github.com/WebAssembly/wasi-libc/blob/main/LICENSE); wasi-sdk,
+which builds and publishes this compiled artifact, is Apache-2.0 WITH
+LLVM-exception (https://github.com/WebAssembly/wasi-sdk/blob/main/LICENSE).
+Both are permissive with no copyleft terms; only `libc.a`'s object code and
+the headers above are vendored here, not wasi-sdk's clang/LLVM toolchain.
+
+To update: bump `WASI_SDK_VERSION_MAJOR`/`MINOR` and `WASI_SYSROOT_SHA256`
+at the top of `vendor-wasm-libc.sh` (the checksum is published on the
+release page, https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-<major>),
+then re-run `sh scripts/vendor-wasm-libc.sh` from the repo root.
 
 <a id="text-0b28172679e0009b655da42797c03fd163a3379d5cfa67ba1f1655e974a2a1a9"></a>
 
