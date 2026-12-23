@@ -399,6 +399,8 @@ The CLI no longer retains reports for the entire script. Input and lexical split
 
 The collection SELECT lowerer accepts qualified paths beyond the pinned parser's three-name limit, such as `u.profile.address.city`, with up to 64 field segments after the source name/alias. Each quoted segment remains one literal key, including dots or doubled quote characters. Whitespace/comments between segments do not affect resolution. Typed projection results, scalar predicates, joins, ordering and managed equality-index candidates use the same resolved path. Missing fields return NULL. Unknown source qualifiers fail; nested paths do not imply record traversal. Ordinary one-, two- and three-part SQL names retain their existing parsing.
 
+A qualified path also continues through a record link: `p.author.name` reads `name` of the record that `p.author` links to, in every clause of a SELECT, and in the WHERE clause and RETURNING list of a write. The statement runs again for each level of link. CHECK, computed fields and index keys stop at the link. [Nested projections](nested-projections.md#plain-paths-that-cross-a-record-link) has the rules and limits.
+
 The same path expansion applies to SQL-shaped write expressions/predicates, INSERT SELECT sources, and object/SQL RETURNING projections. UPDATE assignment targets retain their existing field-path normalization. Validation and index maintenance still run through normal atomic writes, and RETURNING reads the final or deleted snapshot. Derived sources/CTEs and array subscripting remain separate unfinished work; the path limit is not a total query-memory budget.
 
 

@@ -213,10 +213,17 @@ fn get(args: &[ExtValue], mode: u8) -> Result<ExtValue> {
     if (mode == 1 || mode == 3) && !path.is_empty() {
         return Ok(match crate::value::encoded_field(bytes, &path)? {
             crate::value::EncodedField::Found(encoded) => ExtValue::from_blob(encoded),
-            crate::value::EncodedField::Missing => ExtValue::from_blob(Value::Null.encode()?),
-            crate::value::EncodedField::RootNotObject if mode == 3 => {
-                ExtValue::from_blob(Value::Null.encode()?)
-            }
+            crate::value::EncodedField::Missing => ExtValue::from_blob(
+                crate::link_paths::follow(bytes, &path)?
+                    .unwrap_or(Value::Null)
+                    .encode()?,
+            ),
+            // A column of a subquery can be the link itself.
+            crate::value::EncodedField::RootNotObject if mode == 3 => ExtValue::from_blob(
+                crate::link_paths::follow_value(bytes, &path)?
+                    .unwrap_or(Value::Null)
+                    .encode()?,
+            ),
             crate::value::EncodedField::RootNotObject => {
                 return Err(Error::Storage("expected object".into()))
             }
@@ -232,7 +239,9 @@ fn get(args: &[ExtValue], mode: u8) -> Result<ExtValue> {
     };
     let value = match field {
         crate::value::Field::Found(value) => value,
-        crate::value::Field::Missing => Value::Null,
+        crate::value::Field::Missing => {
+            crate::link_paths::follow(bytes, &path)?.unwrap_or(Value::Null)
+        }
         // Derived columns may contain any logical value. A non-object parent
         // has no nested object fields; stored document roots remain strict.
         crate::value::Field::RootNotObject if mode == 3 => Value::Null,

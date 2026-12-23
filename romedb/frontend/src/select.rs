@@ -4935,6 +4935,54 @@ struct LoweredSelect {
     ignore_unused: bool,
     explain: bool,
     native_insert: bool,
+    // Run only to find the record links that field paths cross.
+    links_only: bool,
+}
+enum LoweredRun {
+    Complete(crate::ProfiledQuery),
+    // Some linked documents were missing, so the rows were dropped.
+    Incomplete(crate::QueryMetrics),
+}
+impl LoweredSelect {
+    fn links_only(&self, select: Select) -> Self {
+        Self {
+            command: Cmd::Stmt(Stmt::Select(select)),
+            typed: Vec::new(),
+            fetched: Vec::new(),
+            inverse: Default::default(),
+            paths: Default::default(),
+            names: Vec::new(),
+            consumed: self.consumed.clone(),
+            ignore_unused: true,
+            explain: false,
+            native_insert: false,
+            links_only: true,
+        }
+    }
+    fn without_limit(&self) -> Option<Self> {
+        let Cmd::Stmt(Stmt::Select(select)) = &self.command else {
+            return None;
+        };
+        select.limit.as_ref()?;
+        let mut select = select.clone();
+        select.limit = None;
+        Some(self.links_only(select))
+    }
+    /// The source of a native INSERT whose field paths may cross a link: they have
+    /// more than one step, or start at a column of a subquery. Others need no
+    /// extra read.
+    fn linked_insert_source(&self) -> Option<Self> {
+        let Cmd::Stmt(Stmt::Insert {
+            body: InsertBody::Select(select, _),
+            ..
+        }) = &self.command
+        else {
+            return None;
+        };
+        let sql = select.to_string();
+        (sql.contains("\",\"") || sql.contains("__romedb_nested_value"))
+            .then(|| self.links_only(select.clone()))
+    }
 }
 impl Connection {
     /// Execute one SQL SELECT and return its primary engine statement counters.
@@ -6674,6 +6722,7 @@ impl Connection {
                 ignore_unused,
                 explain,
                 native_insert: false,
+                links_only: false,
             }));
         }
         let OneSelect::Select {
@@ -7725,6 +7774,7 @@ impl Connection {
                 ignore_unused,
                 explain,
                 native_insert: false,
+                links_only: false,
             },
             native_insert,
             restricted_native_clauses,
@@ -8151,6 +8201,7 @@ impl Connection {
                 ignore_unused: options.ignore_unused,
                 explain: false,
                 native_insert: false,
+                links_only: false,
             }));
         }
         let width = names.len();
@@ -8218,6 +8269,7 @@ impl Connection {
             ignore_unused: options.ignore_unused,
             explain: false,
             native_insert: false,
+            links_only: false,
         }))
     }
     fn finish_select(
@@ -8287,6 +8339,7 @@ impl Connection {
                 ignore_unused: false,
                 explain: false,
                 native_insert: true,
+                links_only: false,
             });
         }
         Ok(LoweredSelect {
@@ -8300,6 +8353,7 @@ impl Connection {
             ignore_unused,
             explain,
             native_insert: false,
+            links_only: false,
         })
     }
     pub(crate) fn profile_record_projection(
@@ -8410,12 +8464,96 @@ impl Connection {
     }
     fn execute_lowered_profiled_with_limits(
         &self,
-        plan: LoweredSelect,
+        mut plan: LoweredSelect,
         params: &Parameters,
         limits: Option<crate::ResultLimits>,
     ) -> Result<crate::ProfiledQuery> {
+        crate::grouped::narrow(&mut plan.command);
+        if plan.explain {
+            return match self.run_lowered(&plan, params, limits)? {
+                LoweredRun::Complete(profile) => Ok(profile),
+                LoweredRun::Incomplete(_) => unreachable!("EXPLAIN follows no links"),
+            };
+        }
+        let mut scope = crate::link_paths::Scope::enter();
+        if plan.native_insert {
+            // The write runs once, so load the links of its source first.
+            let mut metrics = None;
+            if let Some(source) = plan.linked_insert_source() {
+                metrics = Some(
+                    self.follow_links(&mut scope, &source, params, None)?
+                        .metrics,
+                );
+            }
+            scope.complete();
+            let LoweredRun::Complete(mut profile) = self.run_lowered(&plan, params, limits)? else {
+                unreachable!("a complete scope notes no links")
+            };
+            if let Some(metrics) = metrics {
+                profile.metrics.add_run(&metrics);
+            }
+            return Ok(profile);
+        }
+        self.follow_links(&mut scope, &plan, params, limits)
+    }
+    /// Run a read until every record link that its field paths cross is loaded.
+    fn follow_links(
+        &self,
+        scope: &mut crate::link_paths::Scope,
+        plan: &LoweredSelect,
+        params: &Parameters,
+        limits: Option<crate::ResultLimits>,
+    ) -> Result<crate::ProfiledQuery> {
+        let mut work = match self.run_lowered(plan, params, limits)? {
+            LoweredRun::Complete(profile) => return Ok(profile),
+            LoweredRun::Incomplete(work) => work,
+        };
+        // The first run only named links. The linked documents and the rows of
+        // the last run come from this snapshot.
+        self.atomic(|| {
+            let mut unlimited = None;
+            for round in 1..crate::link_paths::MAX_ROUNDS {
+                let fetched = scope.fetch(self)?;
+                work.fetch_batches += fetched.batches;
+                work.fetch_rows_read += fetched.rows_read;
+                work.fetch_vm_steps += fetched.vm_steps;
+                if round >= 3 {
+                    // LIMIT can end each run after a few new links. Look for
+                    // all of them once, then return to the original statement.
+                    if unlimited.is_none() {
+                        unlimited = plan.without_limit();
+                    }
+                    if let Some(plan) = &unlimited {
+                        match self.run_lowered(plan, params, None)? {
+                            LoweredRun::Complete(profile) => work.add_run(&profile.metrics),
+                            LoweredRun::Incomplete(run) => {
+                                work.add_run(&run);
+                                continue;
+                            }
+                        }
+                    }
+                }
+                match self.run_lowered(plan, params, limits)? {
+                    LoweredRun::Complete(mut profile) => {
+                        profile.metrics.add_run(&work);
+                        return Ok(profile);
+                    }
+                    LoweredRun::Incomplete(run) => work.add_run(&run),
+                }
+            }
+            Err(Error::Limit(
+                "query needs too many rounds to follow its record links; use JOIN".into(),
+            ))
+        })
+    }
+    fn run_lowered(
+        &self,
+        plan: &LoweredSelect,
+        params: &Parameters,
+        limits: Option<crate::ResultLimits>,
+    ) -> Result<LoweredRun> {
         let LoweredSelect {
-            command: cmd,
+            command,
             typed,
             fetched,
             inverse,
@@ -8425,10 +8563,11 @@ impl Connection {
             ignore_unused,
             explain,
             native_insert,
+            links_only,
         } = plan;
-        let mut cmd = cmd;
-        crate::grouped::narrow(&mut cmd);
-        let lowered = cmd.to_string();
+        let (ignore_unused, explain, native_insert, links_only) =
+            (*ignore_unused, *explain, *native_insert, *links_only);
+        let lowered = command.to_string();
         let mut statement = self.prepare(&lowered)?;
         for (name, value) in params {
             let Some(index) = crate::bind_index(&statement, name) else {
@@ -8451,7 +8590,7 @@ impl Connection {
             if explain || native_insert {
                 &engine_names
             } else {
-                &names
+                names
             },
         )?;
         let fetches_per_row = if native_insert || explain {
@@ -8465,6 +8604,10 @@ impl Connection {
             crate::parser_stack(|| {
                 statement
                     .run_with_row_callback(|row| {
+                        // Later rows still name the links they need.
+                        if links_only || crate::link_paths::incomplete() {
+                            return Ok(());
+                        }
                         let result = (|| -> Result<()> {
                             if fetches_per_row
                                 > crate::links::MAX_FETCH_REFERENCES.saturating_sub(reference_count)
@@ -8495,7 +8638,7 @@ impl Connection {
                                 if native_insert || explain {
                                     &[]
                                 } else {
-                                    &fetched
+                                    fetched
                                 },
                             )?;
                             rows.push(output);
@@ -8516,7 +8659,14 @@ impl Connection {
         if let Some(error) = failure {
             return Err(error);
         }
-        execution?;
+        let incomplete = crate::link_paths::incomplete();
+        match execution {
+            // A function can refuse the null of a link that is not loaded yet.
+            Err(error) if !incomplete || matches!(error.code(), "RDB_CANCELLED" | "RDB_LIMIT") => {
+                return Err(error)
+            }
+            _ => {}
+        }
         let graph_plan = self.take_graph_plan();
         if explain && engine_names.len() == 4 && !graph_plan.is_empty() {
             let mut described: Vec<Vec<Value>> = graph_plan
@@ -8545,11 +8695,14 @@ impl Connection {
         let spatial = self.spatial_counters();
         metrics.spatial_ranges = spatial.ranges;
         metrics.spatial_rounds = spatial.rounds;
+        if incomplete {
+            return Ok(LoweredRun::Incomplete(metrics));
+        }
         if !native_insert && !explain && fetched.iter().any(|v| *v) {
             let mut forward = Vec::new();
             let mut reverse = Vec::new();
             for row in &rows {
-                for (position, (value, fetch)) in row.iter().zip(&fetched).enumerate() {
+                for (position, (value, fetch)) in row.iter().zip(fetched).enumerate() {
                     if *fetch {
                         if inverse.contains_key(&position) {
                             reverse.push((position, value.clone()));
@@ -8570,7 +8723,7 @@ impl Connection {
             }
             let mut reverse_values = Vec::new();
             if !reverse.is_empty() {
-                let (values, counters) = self.fetch_relations(&reverse, &inverse, &mut budget)?;
+                let (values, counters) = self.fetch_relations(&reverse, inverse, &mut budget)?;
                 reverse_values = values;
                 metrics.fetch_batches += counters.batches;
                 metrics.fetch_rows_read += counters.rows_read;
@@ -8579,7 +8732,7 @@ impl Connection {
             let mut forward_values = forward_values.into_iter();
             let mut reverse_values = reverse_values.into_iter();
             for row in &mut rows {
-                for (position, (value, fetch)) in row.iter_mut().zip(&fetched).enumerate() {
+                for (position, (value, fetch)) in row.iter_mut().zip(fetched).enumerate() {
                     if *fetch && !paths.contains_key(&position) {
                         *value = if inverse.contains_key(&position) {
                             reverse_values.next()
@@ -8612,13 +8765,13 @@ impl Connection {
                 }
             }
         }
-        Ok(crate::ProfiledQuery {
+        Ok(LoweredRun::Complete(crate::ProfiledQuery {
             metrics,
             result: QueryResult {
                 columns: if explain || native_insert {
                     engine_names
                 } else {
-                    names
+                    names.clone()
                 },
                 rows,
                 affected: if native_insert {
@@ -8627,7 +8780,7 @@ impl Connection {
                     0
                 },
             },
-        })
+        }))
     }
 }
 
