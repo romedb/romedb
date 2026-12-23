@@ -645,6 +645,7 @@ impl Connection {
     }
 
     fn prepare(&self, sql: impl AsRef<str>) -> turso_core::Result<turso_core::Statement> {
+        self.interrupt_if_cancelled()?;
         parser_stack(|| self.engine.prepare(sql))
     }
 

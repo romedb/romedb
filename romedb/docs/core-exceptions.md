@@ -7,6 +7,24 @@ below tracks upstream replacement candidates; no patch is removed from the
 existing pinned engine merely because a newer upstream revision contains a fix.
 No automatic removal or periodic monitoring is configured.
 
+## The progress handler is consulted before a statement ends (2026-12-23)
+
+RomeDB checks its cancellation tokens in the progress handler. It asked for the handler at
+every instruction, so that a statement of a few instructions also stops, and each check
+reads the clock. That took 27% of a `GROUP BY` over documents and 43% over typed rows.
+RomeDB now asks for it every 32 instructions.
+
+`Program::check_before_halt` in `core/vdbe/mod.rs` consults the handler once more when a
+statement reaches `Halt` and instructions ran since the last time. Without it a statement
+shorter than the interval, or one whose last instruction was slow, commits after its
+deadline. A handler with an interval of 1 is called as before.
+
+Keep this exception while RomeDB cancels through the progress handler with an interval
+above 1. The regressions are the RomeDB tests
+`expiry_after_mutation_restores_native_and_collection_writes_and_indexes` (a native
+function that outlives its deadline in a one-row write) and
+`cancellation_tokens_interrupt_sources_and_preserve_retry_and_transaction_state`.
+
 ## Column reads stop at the page when they can (2026-12-23)
 
 The column instructions read a row through `CursorTrait::record_payload`, which reads
