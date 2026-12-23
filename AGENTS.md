@@ -219,7 +219,7 @@ name (`default+fold+stem-english`). Prefix expansion now builds the expanded wor
 term queries, so a stored stem is never stemmed again. Keep it until upstream FTS
 offers folding and stemming options; the register has the regressions.
 
-Newest patch (2026-12-18): **Index seeks compare the columns on the page first**,
+Newer patch (2026-12-18): **Index seeks compare the columns on the page first**,
 `local_payload_orders_cell` in `core/storage/btree.rs`, called from
 `indexbtree_move_to_inner` and `indexbtree_seek_impl`. A seek read the overflow pages of
 every cell it compared; it now reads them only when the columns on the page are equal to
@@ -249,6 +249,15 @@ MVCC cursor. With `ExecutionLimits::max_log_bytes` set, a statement whose
 estimate passes the limit stops with an interrupt before COMMIT, like the mutation budget.
 Keep it until upstream can limit the log size of a transaction before its commit; the
 register has the regressions.
+
+Newest patch (2026-12-23): **inserts of one transaction share a full-text segment**,
+`write_held_index_rows` in `core/connection.rs`, `held_docs` in
+`core/index_method/fts/mod.rs` and `must_write_held_index_rows_first` in
+`core/vdbe/execute.rs`. A statement in an explicit transaction that only added rows leaves
+its documents in memory. They become one segment before the commit, before a statement
+that needs the index, or once 1,000 documents or 8 MiB of text wait. Keep it until
+upstream shares a segment between the statements of a transaction; the register has the
+regressions.
 
 Test-only backport (2026-11-25): **unit tests remove only their own database from the
 registry**, upstream `c7588f403`, in `core/mvcc/database/tests.rs`,

@@ -65,7 +65,9 @@ use crate::vector::{
 };
 use crate::{
     connection::Row,
-    get_cursor, info, is_attached_db,
+    get_cursor,
+    index_method::HeldRows,
+    info, is_attached_db,
     storage::wal::CheckpointResult,
     turso_assert,
     types::{AggContext, Cursor, ExternalAggState, SeekKey, SeekOp, SumAggState, Value, ValueType},
@@ -3989,6 +3991,13 @@ pub fn halt(
         // Otherwise the cursor's Drop fallback performs these writes after
         // statement success, where an I/O error can no longer be returned to
         // the caller or rolled back at statement scope.
+        if has_index_method_work(state) && !uses_index_method_content(program) {
+            for cursor in state.cursors.iter_mut().flatten() {
+                if let Cursor::IndexMethod(cursor) = cursor {
+                    cursor.hold_statement_rows();
+                }
+            }
+        }
         return_if_io!(state, index_method_stage_statement_all(state));
         state.end_statement(&program.connection, pager, EndStatement::ReleaseSavepoint)?;
         index_method_register_transaction_all(state, &program.connection)?;
@@ -4618,6 +4627,13 @@ pub fn op_transaction_inner(
     let mv_store = mv_store_for_db(program, state, *db);
     let is_main_db = *db == crate::MAIN_DB_ID;
     let is_secondary_db = !is_main_db;
+    if matches!(
+        state.active_op_state.transaction(),
+        OpTransactionState::Start
+    ) && must_write_held_index_rows_first(program)
+    {
+        return_if_io!(state, program.connection.write_held_index_rows());
+    }
     let write = matches!(
         tx_mode,
         TransactionMode::Write | TransactionMode::Concurrent
@@ -5203,6 +5219,41 @@ pub fn op_transaction_inner(
     }
 }
 
+fn must_write_held_index_rows_first(program: &Program) -> bool {
+    if program.connection.is_writing_held_index_rows() {
+        return true;
+    }
+    let held = *program.connection.held_index_rows.lock();
+    let writer_is_suspended = program.connection.n_active_writes.load(Ordering::SeqCst) > 0;
+    match held {
+        HeldRows::None => false,
+        HeldRows::Full if !writer_is_suspended => true,
+        HeldRows::Some | HeldRows::Full => uses_index_method_content(program),
+    }
+}
+
+/// Whether a statement can do more with index methods than add rows. A trigger or a
+/// foreign key action counts, because its program is not inspected.
+fn uses_index_method_content(program: &Program) -> bool {
+    let is_index_method =
+        |cursor_id: usize| matches!(program.cursor_ref[cursor_id].1, CursorType::IndexMethod(_));
+    program.insns.iter().any(|(insn, _)| match insn {
+        Insn::OpenRead { cursor_id, .. } | Insn::IdxDelete { cursor_id, .. } => {
+            is_index_method(*cursor_id)
+        }
+        Insn::IndexMethodCreate { .. }
+        | Insn::IndexMethodDestroy { .. }
+        | Insn::IndexMethodOptimize { .. }
+        | Insn::IndexMethodQuery { .. }
+        | Insn::Program { .. }
+        | Insn::ParseSchema { .. }
+        | Insn::SetCookie { .. }
+        | Insn::DropTable { .. }
+        | Insn::DropIndex { .. } => true,
+        _ => false,
+    })
+}
+
 /// The MvStore of database `db` for this statement, like
 /// `Connection::mv_store_for_db`, through the statement's cached handle for
 /// the main database.
@@ -5343,6 +5394,9 @@ pub fn op_auto_commit(
                 conn.set_cdc_transaction_id(-1);
             }
             TxOp::Commit => {
+                if !conn.tx_is_poisoned() || conn.is_writing_held_index_rows() {
+                    return_if_io!(state, conn.write_held_index_rows());
+                }
                 if conn.tx_is_poisoned() {
                     // A write statement inside BEGIN was reset/dropped before
                     // it reached Done, and there was no statement savepoint to
@@ -5466,6 +5520,14 @@ pub fn op_savepoint(
         .into());
     }
 
+    let commits = matches!(*op, SavepointOp::Release)
+        && matches!(state.commit_state, CommitState::Ready)
+        && !conn.tx_is_poisoned()
+        && conn.release_commits_transaction(name);
+    if commits || (conn.is_writing_held_index_rows() && !matches!(*op, SavepointOp::RollbackTo)) {
+        return_if_io!(state, conn.write_held_index_rows());
+    }
+
     match *op {
         SavepointOp::Begin => {
             // Mirroring mutates several pager savepoint stacks and therefore
@@ -5546,6 +5608,7 @@ pub fn op_savepoint(
                     }
                     let frame = crate::connection::NamedSavepointFrame {
                         name: name.clone(),
+                        opened_at: conn.savepoint_clock.fetch_add(1, Ordering::SeqCst) + 1,
                         starts_transaction,
                         deferred_fk_violations,
                         poisoned_tx: conn.tx_is_poisoned(),
@@ -5658,7 +5721,9 @@ pub fn op_savepoint(
                 mark_unlikely();
                 return Err(LimboError::TxError(format!("no such savepoint: {name}")).into());
             };
-            let frame_info = conn.rollback_named_savepoint_frame(name);
+            let info = conn
+                .rollback_named_savepoint_frame(name)
+                .expect("a savepoint that was rolled back has a connection frame");
             mirror_named_savepoint_to_active_non_main_databases(
                 &conn,
                 SavepointMirror::Rollback(name),
@@ -5682,21 +5747,19 @@ pub fn op_savepoint(
             // schema including the sequences map, so the restore is
             // consistent across tables / indexes / sequences without any
             // I/O.
-            if let Some(info) = frame_info {
-                *conn.schema.write() = info.main_schema_snapshot;
-                if let Some(temp_db) = conn.temp.database.read().as_ref() {
-                    match info.temp_schema_snapshot {
-                        Some(snap) => *temp_db.db.schema.lock() = snap,
-                        None => *temp_db.db.schema.lock() = conn.empty_temp_schema(),
-                    }
+            *conn.schema.write() = info.main_schema_snapshot;
+            if let Some(temp_db) = conn.temp.database.read().as_ref() {
+                match info.temp_schema_snapshot {
+                    Some(snap) => *temp_db.db.schema.lock() = snap,
+                    None => *temp_db.db.schema.lock() = conn.empty_temp_schema(),
                 }
-                *conn.database_schemas().write() = info.staged_schema_snapshot;
-                conn.bump_prepare_context_generation();
-                // Every pager/MVCC rollback succeeded. Restore the marker from
-                // this boundary instead of clearing poison from an earlier
-                // abandoned write that ROLLBACK TO did not undo.
-                conn.poisoned_tx.store(info.poisoned_tx, Ordering::SeqCst);
             }
+            *conn.database_schemas().write() = info.staged_schema_snapshot;
+            conn.bump_prepare_context_generation();
+            // Every pager/MVCC rollback succeeded. Restore the marker from
+            // this boundary instead of clearing poison from an earlier
+            // abandoned write that ROLLBACK TO did not undo.
+            conn.poisoned_tx.store(info.poisoned_tx, Ordering::SeqCst);
 
             // Invalidate cached schema cookies on ALL pagers whose pages may
             // have been rolled back. Next header read repopulates them from
@@ -5708,7 +5771,7 @@ pub fn op_savepoint(
                 }
             });
             pager.set_schema_cookie(None);
-            conn.index_methods_on_savepoint_rolled_back();
+            conn.index_methods_on_savepoint_rolled_back(info.opened_at);
 
             state.pc += 1;
             Ok(InsnFunctionStepResult::Step)

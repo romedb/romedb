@@ -206,7 +206,11 @@ fn build_and_load_segment(
         let mut doc = TantivyDocument::default();
         doc.add_i64(attachment.rowid_field, *rowid);
         doc.add_text(attachment.text_fields[0].1, *text);
-        cursor_docs.push(BufferedDoc { rowid: *rowid, doc });
+        cursor_docs.push(BufferedDoc {
+            rowid: *rowid,
+            text_bytes: 0,
+            doc,
+        });
     }
     let mut cursor = FtsCursor::new(attachment);
     cursor.doc_buffer = cursor_docs;

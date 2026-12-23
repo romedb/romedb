@@ -4542,7 +4542,7 @@ fn fts_explicit_transaction_sees_own_writes_before_commit() {
 
 #[cfg(all(feature = "fts", feature = "test_helper", not(target_family = "wasm")))]
 #[test]
-fn fts_mvcc_statements_in_one_transaction_publish_independent_segments() {
+fn fts_mvcc_statements_in_one_transaction_share_a_segment() {
     let tmp_db = TempDatabase::builder()
         .with_opts(turso_core::DatabaseOpts::new().with_index_method(true))
         .with_mvcc(true)
@@ -4588,8 +4588,8 @@ fn fts_mvcc_statements_in_one_transaction_publish_independent_segments() {
     conn.execute("COMMIT").unwrap();
     assert_eq!(
         stats.segment_count,
-        Some(2),
-        "each statement's flush publishes one immutable segment"
+        Some(1),
+        "the statements of one transaction publish one immutable segment"
     );
 }
 
@@ -7559,4 +7559,282 @@ fn test_fts_bulk_build_savepoint_releases_page_pins(tmp_db: TempDatabase) {
         limbo_exec_rows(&conn, "PRAGMA integrity_check"),
         vec![vec![rusqlite::types::Value::Text("ok".into())]]
     );
+}
+
+#[cfg(all(feature = "fts", feature = "test_helper", not(target_family = "wasm")))]
+fn shared_segment_db(mvcc: bool) -> (TempDatabase, Arc<turso_core::Connection>) {
+    let tmp_db = TempDatabase::builder()
+        .with_opts(turso_core::DatabaseOpts::new().with_index_method(true))
+        .with_mvcc(mvcc)
+        .build();
+    let conn = tmp_db.connect_limbo();
+    conn.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, body TEXT)")
+        .unwrap();
+    conn.execute("CREATE INDEX docs_fts ON docs USING fts(body)")
+        .unwrap();
+    (tmp_db, conn)
+}
+
+#[cfg(all(feature = "fts", feature = "test_helper", not(target_family = "wasm")))]
+fn insert_doc(conn: &Arc<turso_core::Connection>, id: i64) {
+    conn.execute(format!("INSERT INTO docs VALUES ({id}, 'shared word{id}')"))
+        .unwrap();
+}
+
+#[cfg(all(feature = "fts", feature = "test_helper", not(target_family = "wasm")))]
+fn segment_count(tmp_db: &TempDatabase, conn: &Arc<turso_core::Connection>) -> usize {
+    fts_stats_in_txn(tmp_db, conn, "docs", "docs_fts")
+        .segment_count
+        .unwrap()
+}
+
+#[cfg(all(feature = "fts", feature = "test_helper", not(target_family = "wasm")))]
+#[test]
+fn fts_inserts_of_one_transaction_share_a_segment() {
+    for mvcc in [false, true] {
+        for (begin, commit) in [("BEGIN", "COMMIT"), ("SAVEPOINT outer", "RELEASE outer")] {
+            let (tmp_db, conn) = shared_segment_db(mvcc);
+            conn.execute(begin).unwrap();
+            for id in 1..=16 {
+                conn.execute("SAVEPOINT request").unwrap();
+                insert_doc(&conn, id);
+                conn.execute("RELEASE request").unwrap();
+            }
+            conn.execute(commit).unwrap();
+            assert_eq!(fts_ids(&conn, "shared"), (1..=16).collect::<Vec<_>>());
+            assert_eq!(
+                segment_count(&tmp_db, &conn),
+                1,
+                "mvcc={mvcc}, begin={begin}"
+            );
+        }
+    }
+}
+
+#[cfg(all(feature = "fts", feature = "test_helper", not(target_family = "wasm")))]
+#[test]
+fn fts_search_sees_earlier_inserts_of_its_transaction() {
+    for mvcc in [false, true] {
+        let (tmp_db, conn) = shared_segment_db(mvcc);
+        conn.execute("BEGIN").unwrap();
+        insert_doc(&conn, 1);
+        insert_doc(&conn, 2);
+        assert_eq!(fts_ids(&conn, "shared"), [1, 2]);
+        insert_doc(&conn, 3);
+        assert_eq!(fts_ids(&conn, "shared"), [1, 2, 3]);
+        conn.execute("UPDATE docs SET body = 'shared changed' WHERE id = 2")
+            .unwrap();
+        insert_doc(&conn, 4);
+        conn.execute("DELETE FROM docs WHERE id = 4").unwrap();
+        insert_doc(&conn, 5);
+        conn.execute("COMMIT").unwrap();
+        assert_eq!(fts_ids(&conn, "shared"), [1, 2, 3, 5]);
+        assert_eq!(fts_ids(&conn, "changed"), [2]);
+        assert!(fts_ids(&conn, "word2").is_empty());
+        assert!(fts_ids(&conn, "word4").is_empty());
+        drop(conn);
+        drop(tmp_db);
+    }
+}
+
+/// `search_at` puts a search, which writes the held documents, at a different
+/// place on each run.
+#[cfg(all(feature = "fts", feature = "test_helper", not(target_family = "wasm")))]
+#[test]
+fn fts_savepoint_rollback_drops_only_its_own_inserts() {
+    let steps = [
+        "BEGIN",
+        "INSERT INTO docs VALUES (1, 'shared word1')",
+        "SAVEPOINT a",
+        "INSERT INTO docs VALUES (2, 'shared word2')",
+        "SAVEPOINT b",
+        "INSERT INTO docs VALUES (3, 'shared word3')",
+        "RELEASE b",
+        "SAVEPOINT c",
+        "INSERT INTO docs VALUES (4, 'shared word4')",
+        "ROLLBACK TO c",
+        "INSERT INTO docs VALUES (5, 'shared word5')",
+        "RELEASE c",
+        "SAVEPOINT d",
+        "INSERT INTO docs VALUES (6, 'shared word6')",
+        "ROLLBACK TO a",
+        "INSERT INTO docs VALUES (7, 'shared word7')",
+        "ROLLBACK TO a",
+        "INSERT INTO docs VALUES (8, 'shared word8')",
+        "RELEASE a",
+        "COMMIT",
+    ];
+    let rows = |conn: &Arc<turso_core::Connection>| -> Vec<i64> {
+        limbo_exec_rows(conn, "SELECT id FROM docs ORDER BY id")
+            .into_iter()
+            .map(|row| match row[0] {
+                rusqlite::types::Value::Integer(id) => id,
+                _ => panic!("expected an integer id"),
+            })
+            .collect()
+    };
+    for mvcc in [false, true] {
+        for search_at in 0..=steps.len() {
+            let (tmp_db, conn) = shared_segment_db(mvcc);
+            for (position, step) in steps.iter().enumerate() {
+                conn.execute(*step).unwrap();
+                if position == search_at {
+                    assert_eq!(
+                        fts_ids(&conn, "shared"),
+                        rows(&conn),
+                        "mvcc={mvcc}, after {step} ({position})"
+                    );
+                }
+            }
+            assert_eq!(rows(&conn), [1, 8]);
+            assert_eq!(
+                fts_ids(&conn, "shared"),
+                [1, 8],
+                "mvcc={mvcc}, search_at={search_at}"
+            );
+            drop(conn);
+            drop(tmp_db);
+        }
+    }
+}
+
+#[cfg(all(feature = "fts", feature = "test_helper", not(target_family = "wasm")))]
+#[test]
+fn fts_failed_insert_keeps_the_other_inserts_of_its_transaction() {
+    for mvcc in [false, true] {
+        let (tmp_db, conn) = shared_segment_db(mvcc);
+        conn.execute("BEGIN").unwrap();
+        insert_doc(&conn, 1);
+        conn.execute("INSERT INTO docs VALUES (2, 'shared word2'), (1, 'shared again')")
+            .unwrap_err();
+        insert_doc(&conn, 3);
+        conn.execute("COMMIT").unwrap();
+        assert_eq!(fts_ids(&conn, "shared"), [1, 3]);
+        assert!(fts_ids(&conn, "again").is_empty());
+        assert_eq!(segment_count(&tmp_db, &conn), 1);
+
+        conn.execute("BEGIN").unwrap();
+        insert_doc(&conn, 4);
+        conn.execute("ROLLBACK").unwrap();
+        insert_doc(&conn, 5);
+        assert_eq!(fts_ids(&conn, "shared"), [1, 3, 5]);
+    }
+}
+
+#[cfg(all(feature = "fts", feature = "test_helper", not(target_family = "wasm")))]
+#[test]
+fn fts_schema_changes_after_inserts_of_the_same_transaction() {
+    for mvcc in [false, true] {
+        for change in [
+            "DROP INDEX docs_fts",
+            "DROP TABLE docs",
+            "ALTER TABLE docs ADD COLUMN extra TEXT",
+            "ALTER TABLE docs RENAME COLUMN body TO content",
+            "CREATE TABLE other(id INTEGER PRIMARY KEY)",
+            "OPTIMIZE INDEX docs_fts",
+        ] {
+            let (tmp_db, conn) = shared_segment_db(mvcc);
+            conn.execute("BEGIN").unwrap();
+            insert_doc(&conn, 1);
+            conn.execute("SAVEPOINT change").unwrap();
+            insert_doc(&conn, 2);
+            let changed = conn.execute(change);
+            if !change.starts_with("OPTIMIZE") {
+                changed.unwrap_or_else(|error| panic!("mvcc={mvcc}, {change}: {error}"));
+            }
+            conn.execute("ROLLBACK TO change").unwrap();
+            insert_doc(&conn, 3);
+            conn.execute("COMMIT").unwrap();
+            assert_eq!(
+                fts_ids(&conn, "shared"),
+                [1, 3],
+                "mvcc={mvcc}, change={change}"
+            );
+            drop(conn);
+            drop(tmp_db);
+        }
+    }
+}
+
+#[cfg(all(feature = "fts", feature = "test_helper", not(target_family = "wasm")))]
+#[test]
+fn fts_long_transaction_writes_its_documents_in_batches() {
+    const DOCS: i64 = 2 * turso_core::index_method::fts::BATCH_COMMIT_SIZE as i64 + 10;
+    for mvcc in [false, true] {
+        let (tmp_db, conn) = shared_segment_db(mvcc);
+        conn.execute("BEGIN").unwrap();
+        for id in 1..=DOCS {
+            insert_doc(&conn, id);
+        }
+        conn.execute("COMMIT").unwrap();
+        assert_eq!(fts_ids(&conn, "shared"), (1..=DOCS).collect::<Vec<_>>());
+        assert_eq!(segment_count(&tmp_db, &conn), 3, "mvcc={mvcc}");
+    }
+}
+
+#[cfg(all(feature = "fts", feature = "test_helper", not(target_family = "wasm")))]
+#[test]
+fn fts_crash_keeps_committed_shared_segments_only() {
+    for mvcc in [false, true] {
+        let (tmp_db, conn) = shared_segment_db(mvcc);
+        conn.execute("BEGIN").unwrap();
+        insert_doc(&conn, 1);
+        insert_doc(&conn, 2);
+        conn.execute("COMMIT").unwrap();
+        conn.execute("BEGIN").unwrap();
+        insert_doc(&conn, 3);
+        assert_eq!(fts_ids(&conn, "shared"), [1, 2, 3]);
+        insert_doc(&conn, 4);
+
+        let copy = tempfile::TempDir::new().unwrap();
+        let source = tmp_db.path.parent().unwrap();
+        for file in std::fs::read_dir(source).unwrap() {
+            let file = file.unwrap();
+            if file.file_type().unwrap().is_file() {
+                std::fs::copy(file.path(), copy.path().join(file.file_name())).unwrap();
+            }
+        }
+        let reopened = TempDatabase::builder()
+            .with_db_path(copy.path().join(tmp_db.path.file_name().unwrap()))
+            .with_opts(tmp_db.db_opts)
+            .with_flags(tmp_db.db_flags)
+            .with_mvcc(mvcc)
+            .build();
+        let recovered = reopened.connect_limbo();
+        assert_eq!(fts_ids(&recovered, "shared"), [1, 2], "mvcc={mvcc}");
+        assert_eq!(
+            limbo_exec_rows(&recovered, "SELECT count(*) FROM docs"),
+            vec![vec![rusqlite::types::Value::Integer(2)]]
+        );
+        assert_eq!(segment_count(&reopened, &recovered), 1);
+    }
+}
+
+#[cfg(all(feature = "fts", feature = "test_helper", not(target_family = "wasm")))]
+#[test]
+fn fts_search_while_an_insert_is_suspended_reports_statements_in_progress() {
+    let (tmp_db, conn) = shared_segment_db(false);
+    conn.execute("BEGIN").unwrap();
+    insert_doc(&conn, 1);
+    let mut insert = conn
+        .prepare("INSERT INTO docs VALUES (2, 'shared word2'), (3, 'shared word3') RETURNING id")
+        .unwrap();
+    assert!(matches!(
+        insert.step().unwrap(),
+        turso_core::StepResult::Row
+    ));
+    let search = limbo_exec_rows_fallible(
+        &tmp_db,
+        &conn,
+        "SELECT id FROM docs WHERE fts_match(body, 'shared')",
+    );
+    assert!(matches!(
+        search,
+        Err(turso_core::LimboError::StatementsInProgress(_))
+    ));
+    while !matches!(insert.step().unwrap(), turso_core::StepResult::Done) {}
+    drop(insert);
+    assert_eq!(fts_ids(&conn, "shared"), [1, 2, 3]);
+    conn.execute("COMMIT").unwrap();
+    assert_eq!(fts_ids(&conn, "shared"), [1, 2, 3]);
 }

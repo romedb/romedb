@@ -23,7 +23,7 @@ use crate::types::IOResultOr;
 use crate::{
     index_method::{
         parse_patterns, BackingColumn, BackingIndex, BackingSchema, BackingStore, BackingStoreOp,
-        BackingTable, IndexMethod, IndexMethodAttachment, IndexMethodConfiguration,
+        BackingTable, HeldRows, IndexMethod, IndexMethodAttachment, IndexMethodConfiguration,
         IndexMethodContext, IndexMethodCursor, IndexMethodDefinition,
     },
     return_if_io,
@@ -142,6 +142,10 @@ pub const DEFAULT_CHUNK_SIZE: usize = 512 * 1024;
 /// Documents and tombstones buffered before an intra-statement flush builds
 /// an immutable segment. Statement end always flushes whatever is buffered.
 pub const BATCH_COMMIT_SIZE: usize = 1000;
+
+/// Text that a transaction holds in memory before the next statement writes it.
+/// `BATCH_COMMIT_SIZE` limits the number of documents in the same way.
+const MAX_HELD_TEXT_BYTES: usize = 8 * 1024 * 1024;
 
 /// Longest accepted `fts_match` / MATCH query string, in bytes.
 pub const FTS_MAX_QUERY_BYTES: usize = 16 * 1024;
@@ -965,9 +969,30 @@ fn bounded_query_limit(limit: Option<i64>, live_docs: u64) -> usize {
 // ============================ cursor ============================
 
 /// One document buffered for the next segment build.
+#[derive(Clone)]
 struct BufferedDoc {
     rowid: i64,
+    text_bytes: usize,
     doc: TantivyDocument,
+}
+
+/// A document of a finished statement whose transaction is still open. The two
+/// times are values of `Connection::savepoint_clock`.
+struct HeldDoc {
+    document: BufferedDoc,
+    added_at: u64,
+    written_at: Option<u64>,
+}
+
+impl HeldDoc {
+    /// Whether rolling back to a savepoint would undo the write of this document
+    /// but not the statement that added it.
+    fn can_be_unwritten(&self, savepoint_opened_at: u64) -> bool {
+        self.added_at < savepoint_opened_at
+            && self
+                .written_at
+                .is_some_and(|written_at| savepoint_opened_at <= written_at)
+    }
 }
 
 /// In-memory effects to apply once a publish's rows are durably staged.
@@ -1165,6 +1190,11 @@ pub struct FtsCursor {
 
     // Write buffers.
     doc_buffer: Vec<BufferedDoc>,
+    /// Documents of earlier statements in this transaction.
+    held_docs: Vec<HeldDoc>,
+    /// True when `doc_buffer` moves to `held_docs` if the statement succeeds.
+    holds_statement_rows: bool,
+    writing_held_docs: bool,
     /// Identities of the documents deleted since the last flush. The next
     /// flush writes them as tombstone rows. The same tombstones are already
     /// in `segments[..].deleted`, which this transaction's own reads use.
@@ -1245,6 +1275,9 @@ impl FtsCursor {
             cached_parser: None,
             rowid_readers: Arc::default(),
             doc_buffer: Vec::new(),
+            held_docs: Vec::new(),
+            holds_statement_rows: false,
+            writing_held_docs: false,
             pending_tombstone_rows: Vec::new(),
             publish: None,
             merge_claim: None,
@@ -2523,12 +2556,34 @@ impl FtsCursor {
         self.own_published.clear();
     }
 
-    /// Reset every piece of per-transaction state. Used by abort, rollback,
+    fn unwritten_docs(&self) -> impl Iterator<Item = &BufferedDoc> {
+        self.held_docs
+            .iter()
+            .filter(|held| held.written_at.is_none())
+            .map(|held| &held.document)
+    }
+
+    /// Drop written documents, except those that a rollback to an open savepoint
+    /// would remove from the index again.
+    fn forget_written_docs(&mut self, conn: &Connection) {
+        conn.with_named_savepoints(|savepoints| {
+            self.held_docs.retain(|held| {
+                held.written_at.is_none()
+                    || savepoints
+                        .iter()
+                        .any(|savepoint| held.can_be_unwritten(savepoint.opened_at))
+            });
+        });
+    }
+
+    /// Reset the state of the open statement, but not `held_docs`. Used by abort, rollback,
     /// savepoint rollback (coarse: the next access rescans from the
     /// correctly reverted backing rows), and close.
     fn reset_to_init(&mut self) {
         self.release_writer_slot();
         self.doc_buffer.clear();
+        self.holds_statement_rows = false;
+        self.writing_held_docs = false;
         self.pending_tombstone_rows.clear();
         self.publish = None;
         self.merge_claim = None;
@@ -3044,11 +3099,13 @@ impl IndexMethodCursor for FtsCursor {
         };
 
         let mut doc = TantivyDocument::default();
+        let mut text_bytes = 0;
         doc.add_i64(self.rowid_field, rowid);
 
         for ((_col, field), reg) in self.text_fields.iter().zip(&values[..values.len() - 1]) {
             match reg {
                 Register::Value(Value::Text(t)) => {
+                    text_bytes += t.as_str().len();
                     doc.add_text(*field, t.as_str());
                 }
                 Register::Value(Value::Null) => continue,
@@ -3057,6 +3114,7 @@ impl IndexMethodCursor for FtsCursor {
                 // make the index silently miss rows a plain scan matches.
                 Register::Value(value) => {
                     if let Some(text) = value.cast_text() {
+                        text_bytes += text.len();
                         doc.add_text(*field, &text);
                     }
                 }
@@ -3064,7 +3122,11 @@ impl IndexMethodCursor for FtsCursor {
             }
         }
 
-        self.doc_buffer.push(BufferedDoc { rowid, doc });
+        self.doc_buffer.push(BufferedDoc {
+            rowid,
+            text_bytes,
+            doc,
+        });
         Ok(IOResult::Done(()))
     }
 
@@ -3451,6 +3513,10 @@ impl IndexMethodCursor for FtsCursor {
     /// merges it down in the same transaction (skipped silently on
     /// maintenance contention).
     fn stage_statement_commit(&mut self, _context: &IndexMethodContext) -> IOResultOr<()> {
+        if self.holds_statement_rows {
+            self.release_writer_slot();
+            return Ok(IOResult::Done(()));
+        }
         loop {
             match self.statement_commit_state {
                 StatementCommitState::Start => {
@@ -3463,6 +3529,10 @@ impl IndexMethodCursor for FtsCursor {
                         );
                     }
                     self.statement_commit_state = StatementCommitState::PublishFlush { auto_merge };
+                    crate::mvcc::yield_points::inject_transition_failure!(
+                        _context,
+                        crate::index_method::IndexMethodYieldPoint::FtsStatementFlushStaged
+                    );
                     crate::mvcc::yield_points::inject_io_yield!(
                         _context,
                         crate::index_method::IndexMethodYieldPoint::FtsStatementFlushStaged
@@ -3510,6 +3580,10 @@ impl IndexMethodCursor for FtsCursor {
                     }
                     self.stage_merge_claim(&candidates);
                     self.statement_commit_state = StatementCommitState::Claim;
+                    crate::mvcc::yield_points::inject_transition_failure!(
+                        _context,
+                        crate::index_method::IndexMethodYieldPoint::FtsAutoMergeClaimStaged
+                    );
                     crate::mvcc::yield_points::inject_io_yield!(
                         _context,
                         crate::index_method::IndexMethodYieldPoint::FtsAutoMergeClaimStaged
@@ -3536,6 +3610,85 @@ impl IndexMethodCursor for FtsCursor {
         }
     }
 
+    fn hold_statement_rows(&mut self) {
+        self.holds_statement_rows = !self.doc_buffer.is_empty()
+            && self.pending_tombstone_rows.is_empty()
+            && !self.is_publishing()
+            && self.statement_commit_state == StatementCommitState::Start;
+    }
+
+    fn on_statement_committed(&mut self, context: &IndexMethodContext) {
+        if !std::mem::take(&mut self.holds_statement_rows) {
+            return;
+        }
+        let conn = context
+            .connection()
+            .expect("a statement commits while its connection is open");
+        let added_at = conn.savepoint_clock.load(Ordering::SeqCst);
+        self.forget_written_docs(&conn);
+        self.held_docs
+            .extend(self.doc_buffer.drain(..).map(|document| HeldDoc {
+                document,
+                added_at,
+                written_at: None,
+            }));
+    }
+
+    fn held_rows(&self) -> HeldRows {
+        let mut documents = 0;
+        let mut text_bytes = 0;
+        for held in self.unwritten_docs() {
+            documents += 1;
+            text_bytes += held.text_bytes;
+        }
+        if documents == 0 {
+            HeldRows::None
+        } else if documents < BATCH_COMMIT_SIZE && text_bytes < MAX_HELD_TEXT_BYTES {
+            HeldRows::Some
+        } else {
+            HeldRows::Full
+        }
+    }
+
+    fn take_held_rows(&mut self) -> Option<Box<dyn std::any::Any + Send>> {
+        (!self.held_docs.is_empty())
+            .then(|| Box::new(std::mem::take(&mut self.held_docs)) as Box<dyn std::any::Any + Send>)
+    }
+
+    fn receive_held_rows(&mut self, rows: Box<dyn std::any::Any + Send>) {
+        self.held_docs = *rows
+            .downcast()
+            .expect("the rows come from a cursor of the same index method");
+    }
+
+    /// Writes one segment with every held document, through the same steps as the
+    /// end of a statement.
+    fn write_held_rows(&mut self, context: &IndexMethodContext) -> IOResultOr<()> {
+        if !self.writing_held_docs {
+            let documents: Vec<_> = self.unwritten_docs().cloned().collect();
+            if documents.is_empty() {
+                return Ok(IOResult::Done(()));
+            }
+            turso_assert!(
+                self.doc_buffer.is_empty() && !self.is_publishing(),
+                "a cursor has unfinished work before it writes held documents"
+            );
+            self.doc_buffer = documents;
+            self.writing_held_docs = true;
+        }
+        return_if_io!(self.open_write(context));
+        self.claim_writer_slot()?;
+        return_if_io!(self.stage_statement_commit(context));
+        let conn = context.connection()?;
+        let written_at = conn.savepoint_clock.load(Ordering::SeqCst);
+        for held in &mut self.held_docs {
+            held.written_at.get_or_insert(written_at);
+        }
+        self.forget_written_docs(&conn);
+        self.writing_held_docs = false;
+        Ok(IOResult::Done(()))
+    }
+
     fn abort_statement(&mut self, _context: &IndexMethodContext) {
         // The statement's backing rows (if any were staged) are undone by
         // the engine's savepoint rollback; drop the in-memory mirror and
@@ -3545,20 +3698,27 @@ impl IndexMethodCursor for FtsCursor {
     }
 
     fn on_transaction_committed(&mut self, _context: &IndexMethodContext) {
+        turso_assert!(
+            self.held_rows() == HeldRows::None,
+            "a transaction committed without its full-text documents"
+        );
         // Own segments are durable now; the shared byte cache entries stay.
         self.own_published.clear();
     }
 
     fn on_transaction_rolled_back(&mut self, _context: &IndexMethodContext) {
+        self.held_docs.clear();
         self.purge_own_published();
         self.reset_to_init();
     }
 
-    fn on_savepoint_rolled_back(&mut self, _context: &IndexMethodContext) {
-        // Correct but coarse: the hook carries no savepoint identity, so we
-        // cannot tell whether the rollback reverted rows this cursor's view
-        // depends on. Discard everything; the next FTS access reloads from
-        // the (correctly reverted) backing B-tree.
+    fn on_savepoint_rolled_back(&mut self, _context: &IndexMethodContext, opened_at: u64) {
+        self.held_docs.retain(|held| held.added_at < opened_at);
+        for held in &mut self.held_docs {
+            held.written_at = held.written_at.filter(|written_at| *written_at < opened_at);
+        }
+        // Correct but coarse for the cursor's view. Discard it; the next FTS
+        // access reloads from the (correctly reverted) backing B-tree.
         self.purge_own_published();
         self.reset_to_init();
     }

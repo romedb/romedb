@@ -523,6 +523,15 @@ pub struct IndexMethodTestStats {
     pub merge_segments_skipped: Option<usize>,
 }
 
+/// Whether a transaction holds index rows that are not in the index yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HeldRows {
+    None,
+    Some,
+    /// Enough rows for one write. The next statement writes them first.
+    Full,
+}
+
 /// cursor opened for index method and capable of executing DML/DDL/DQL queries for the index method over fixed table
 ///
 /// # Statement and transaction lifecycle
@@ -542,6 +551,15 @@ pub struct IndexMethodTestStats {
 /// 4. `close`.
 ///
 /// A failed statement gets `abort_statement` instead of steps 1–2.
+///
+/// # Rows held for the transaction
+///
+/// A method can keep the rows of a statement in memory after the statement ends,
+/// so that several statements share one write. The connection calls
+/// `hold_statement_rows` before step 1, only inside an explicit transaction and
+/// only when the statement does not read, delete from or change the index. It calls
+/// `write_held_rows` before the transaction commits and before a statement that
+/// reads, deletes from or changes any index of this kind.
 ///
 /// The empty default bodies below are correct **only for a method that keeps
 /// no transaction-private in-memory state** (everything lives in core-owned
@@ -609,6 +627,28 @@ pub trait IndexMethodCursor: Send {
         Ok(IOResult::Done(()))
     }
 
+    /// Keep the rows of this statement in memory when it succeeds, instead of
+    /// staging them now. A method that keeps none ignores the call.
+    fn hold_statement_rows(&mut self) {}
+
+    fn held_rows(&self) -> HeldRows {
+        HeldRows::None
+    }
+
+    /// Give the held rows to the cursor that replaces this one.
+    fn take_held_rows(&mut self) -> Option<Box<dyn std::any::Any + Send>> {
+        None
+    }
+
+    fn receive_held_rows(&mut self, _rows: Box<dyn std::any::Any + Send>) {}
+
+    /// Write the held rows into the index. After an error, the connection calls
+    /// `abort_statement` and the transaction can only roll back; the rows stay
+    /// held, because a savepoint rollback can make the transaction usable again.
+    fn write_held_rows(&mut self, _context: &IndexMethodContext) -> IOResultOr<()> {
+        Ok(IOResult::Done(()))
+    }
+
     /// Discard statement-owned in-memory work. This hook must not perform I/O.
     fn abort_statement(&mut self, _context: &IndexMethodContext) {}
 
@@ -626,8 +666,10 @@ pub trait IndexMethodCursor: Send {
     fn on_transaction_rolled_back(&mut self, _context: &IndexMethodContext) {}
 
     /// Invalidate state newer than a rolled-back savepoint.
-    /// This hook is infallible and must not perform I/O.
-    fn on_savepoint_rolled_back(&mut self, _context: &IndexMethodContext) {}
+    /// This hook is infallible and must not perform I/O. `opened_at` is the
+    /// value of `Connection::savepoint_clock` when the savepoint opened: held
+    /// rows added since then are gone, and rows written since then are held again.
+    fn on_savepoint_rolled_back(&mut self, _context: &IndexMethodContext, _opened_at: u64) {}
 
     /// Release resources without performing I/O or persistent writes.
     fn close(&mut self, _context: &IndexMethodContext) {}

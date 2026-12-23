@@ -7,6 +7,68 @@ below tracks upstream replacement candidates; no patch is removed from the
 existing pinned engine merely because a newer upstream revision contains a fix.
 No automatic removal or periodic monitoring is configured.
 
+## Inserts of one transaction share a full-text segment (2026-12-23)
+
+Each statement that wrote to a full-text index built one Tantivy segment when it ended.
+Sixteen callers whose inserts share one commit paid for sixteen segments, although the
+commit itself was shared.
+
+A statement inside an explicit transaction now leaves its documents in memory when all it
+did to index methods was add rows. The connection writes them as one segment before:
+
+- `COMMIT`, or the `RELEASE` that commits;
+- a statement that reads, deletes from, optimizes, creates or drops an index-method index,
+  changes the schema, or runs a trigger or foreign key action;
+- the next statement, once 1,000 documents or 8 MiB of text wait.
+
+An autocommit statement is as before. So is the file format. The parts are:
+
+- `core/index_method/mod.rs`: `hold_statement_rows`, `held_rows`, `take_held_rows`,
+  `receive_held_rows` and `write_held_rows`. The defaults hold nothing.
+- `core/index_method/fts/mod.rs`: `held_docs`. Each document has the time it was added and
+  the time it was written, counted in savepoints. `ROLLBACK TO` drops the documents added
+  after its savepoint, and makes documents written after it wait again.
+- `core/connection.rs`: `write_held_index_rows` and `savepoint_clock`.
+- `core/vdbe/execute.rs`: `must_write_held_index_rows_first`, and the calls in `halt`,
+  `op_transaction_inner`, `op_auto_commit` and `op_savepoint`.
+
+No statement savepoint protects the write, so the transaction is marked as one that can
+only roll back until the write is complete. A failure therefore never commits rows without
+their index entries. Most errors roll the transaction back, as they do for any statement.
+After an error that keeps it open, such as `Busy`, `COMMIT` rolls back and `ROLLBACK TO` an
+earlier savepoint recovers.
+
+What a caller can notice: an error while building a segment is reported by the `COMMIT`,
+`RELEASE` or search that writes it, not by the insert. A search returns
+`StatementsInProgress` if documents wait while another write statement of the same
+connection is suspended between two rows. The execution meter charges each insert as
+before, because it counts rows at the insert opcode and never counted segment rows.
+
+Keep this exception until upstream builds one segment for the inserts of a transaction.
+The regressions are the tests named `fts_inserts_of_one_transaction_share_a_segment` to
+`fts_search_while_an_insert_is_suspended_reports_statements_in_progress` at the end of
+`tests/integration/index_method/mod.rs`, `fts_shared_segment_resumes_at_every_yield` and
+`fts_transaction_cannot_commit_after_its_shared_segment_failed` in
+`core/vdbe/statement_lifecycle_tests.rs`, and
+`text_documents_of_requests_together_share_one_segment` in
+`romedb/tests/tests/requests_together.rs`.
+
+Measured with the website benchmark (50,000 articles, three alternating rounds on one
+computer, medians): `insert 16 at once` went from 135 to 396 inserts a second. `insert`
+went from 10.3 to 10.9 ms, and `insert p95` from 22.3 to 22.7 ms. The other scenarios did
+not change beyond noise.
+
+The slower `insert` comes from how often segments merge, not from the insert itself. More
+than 32 visible segments start a merge, and `auto_merge_candidates` takes only the
+smallest size group. An index build now holds the rows of several statements, so it leaves
+other segments than before: 28 instead of 24 for these 50,000 articles. Fewer new segments
+then fit between two merges. In 1,500 single inserts that made 702 merges instead of 230,
+and a median of 11.9 to 13.1 ms instead of 10.7 to 11.2 ms. At other index sizes the count
+goes either way: 20,000 articles gave 19 merges instead of 41 in 400 inserts, and 80,000
+gave 21 instead of 66. The worst size measured was 55,000 articles, where 32 segments were
+left and almost every insert merged: a median of 21.8 ms instead of 11.7 ms. Away from the
+limit a single insert costs the same as before. The merge rule is unchanged.
+
 ## Change counters can be reset (2026-12-23)
 
 `Connection::reset_change_counters` in `core/connection.rs` is an addition. It makes
