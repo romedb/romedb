@@ -7,6 +7,22 @@ below tracks upstream replacement candidates; no patch is removed from the
 existing pinned engine merely because a newer upstream revision contains a fix.
 No automatic removal or periodic monitoring is configured.
 
+## Small ephemeral tables stay in memory (2026-12-23)
+
+`op_open_ephemeral` in `core/vdbe/execute.rs` makes a directory and a file on disk for
+every ephemeral table, and removes both when the statement ends. The table writes its
+first page at once, and the rest of a small table stays in its page cache, so most of
+these files never hold more than one page. A `RELATE` runs `UPDATE ... RETURNING` once
+for each endpoint, and `RETURNING` uses an ephemeral table. In a profile of 250 edges in
+one commit, making and removing these directories took 44% of the time.
+
+`TempFile::in_memory_while_small` in `core/io/mod.rs` keeps the content in memory up to
+64 KiB and then moves it to a file made as before. `temp_store`, sorters and hash tables
+are unchanged. Nothing about durable files changes.
+
+Keep this exception until upstream opens an ephemeral table without a file. The
+regression is `a_temporary_file_moves_to_disk_only_when_it_is_large` in `core/io/mod.rs`.
+
 ## Index seeks compare the columns on the page first (2026-12-18)
 
 `indexbtree_move_to_inner` and `indexbtree_seek_impl` in `core/storage/btree.rs` compare

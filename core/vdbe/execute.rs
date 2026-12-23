@@ -16311,7 +16311,7 @@ pub fn op_open_ephemeral(
             let conn = program.connection.clone();
             let io = conn.pager.load().io.clone();
             let temp_store = conn.get_temp_store();
-            let temp_file = TempFile::with_temp_store(&io, temp_store)?;
+            let temp_file = TempFile::in_memory_while_small(&io, temp_store);
             let db_file: Arc<dyn DatabaseStorage> =
                 Arc::new(DatabaseFile::new(temp_file.file.clone()));
             let db_file_io: Arc<dyn crate::IO> = io;

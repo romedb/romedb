@@ -328,6 +328,25 @@ impl TempFile {
         }
     }
 
+    /// A temporary file that stays in memory until it holds more than
+    /// [`TEMP_FILE_BYTES_IN_MEMORY`], and then moves to disk.
+    ///
+    /// Every ephemeral table writes its first page at once, and most of them never
+    /// write another one: the rest of a small table stays in its page cache. Making
+    /// and removing a directory and a file for that page costs far more than the
+    /// statement around it.
+    pub fn in_memory_while_small(io: &Arc<dyn IO>, temp_store: crate::TempStore) -> Self {
+        TempFile {
+            file: Arc::new(SmallTempFile {
+                io: io.clone(),
+                temp_store,
+                bytes: crate::sync::Mutex::new(Vec::new()),
+                on_disk: crate::sync::OnceLock::new(),
+            }),
+            temp_dir: None,
+        }
+    }
+
     /// Creates a TempFile respecting the temp_store setting.
     /// When temp_store is Memory, uses in-memory storage.
     /// When temp_store is Default or File, uses file-based storage when
@@ -367,6 +386,165 @@ impl TempFile {
             let _ = temp_store;
             Self::new(io)
         }
+    }
+}
+
+/// Largest temporary file kept in memory by [`TempFile::in_memory_while_small`]. It
+/// holds the first page of every page size.
+const TEMP_FILE_BYTES_IN_MEMORY: u64 = 64 * 1024;
+
+/// See [`TempFile::in_memory_while_small`].
+struct SmallTempFile {
+    io: Arc<dyn IO>,
+    temp_store: crate::TempStore,
+    /// The whole content until `on_disk` is set, and nothing after that.
+    bytes: crate::sync::Mutex<Vec<u8>>,
+    on_disk: crate::sync::OnceLock<TempFile>,
+}
+
+impl File for SmallTempFile {
+    fn lock_file(&self, _exclusive: bool) -> Result<()> {
+        // Nothing else knows the name of a temporary file.
+        Ok(())
+    }
+
+    fn unlock_file(&self) -> Result<()> {
+        Ok(())
+    }
+
+    fn pread(&self, pos: u64, c: Completion) -> Result<Completion> {
+        let bytes = self.bytes.lock();
+        if let Some(file) = self.on_disk.get() {
+            drop(bytes);
+            return file.pread(pos, c);
+        }
+        let start = (pos as usize).min(bytes.len());
+        let output = c.as_read().buf();
+        let read = output.len().min(bytes.len() - start);
+        output.as_mut_slice()[..read].copy_from_slice(&bytes[start..start + read]);
+        drop(bytes);
+        c.complete(read as i32);
+        Ok(c)
+    }
+
+    fn pwrite(&self, pos: u64, buffer: Arc<Buffer>, c: Completion) -> Result<Completion> {
+        let mut bytes = self.bytes.lock();
+        if let Some(file) = self.file_for_size(&mut bytes, pos + buffer.len() as u64)? {
+            drop(bytes);
+            return file.pwrite(pos, buffer, c);
+        }
+        let (start, end) = (pos as usize, pos as usize + buffer.len());
+        if bytes.len() < end {
+            bytes.resize(end, 0);
+        }
+        bytes[start..end].copy_from_slice(buffer.as_slice());
+        drop(bytes);
+        c.complete(buffer.len() as i32);
+        Ok(c)
+    }
+
+    fn sync(&self, c: Completion, sync_type: FileSyncType) -> Result<Completion> {
+        match self.on_disk.get() {
+            Some(file) => file.sync(c, sync_type),
+            None => {
+                c.complete(0);
+                Ok(c)
+            }
+        }
+    }
+
+    fn size(&self) -> Result<u64> {
+        let bytes = self.bytes.lock();
+        match self.on_disk.get() {
+            Some(file) => file.size(),
+            None => Ok(bytes.len() as u64),
+        }
+    }
+
+    fn truncate(&self, len: u64, c: Completion) -> Result<Completion> {
+        let mut bytes = self.bytes.lock();
+        if let Some(file) = self.file_for_size(&mut bytes, len)? {
+            drop(bytes);
+            return file.truncate(len, c);
+        }
+        bytes.resize(len as usize, 0);
+        drop(bytes);
+        c.complete(0);
+        Ok(c)
+    }
+}
+
+impl SmallTempFile {
+    /// The file on disk, if the content is there or is too large for memory at
+    /// `size` bytes. Moves the content to disk in the second case.
+    fn file_for_size(&self, bytes: &mut Vec<u8>, size: u64) -> Result<Option<&TempFile>> {
+        if self.on_disk.get().is_some() || size <= TEMP_FILE_BYTES_IN_MEMORY {
+            return Ok(self.on_disk.get());
+        }
+        let file = TempFile::with_temp_store(&self.io, self.temp_store)?;
+        if !bytes.is_empty() {
+            let content = Arc::new(Buffer::new(bytes.clone()));
+            let written = file.pwrite(0, content, Completion::new_write(|_| {}))?;
+            self.io.wait_for_completion(written)?;
+        }
+        *bytes = Vec::new();
+        Ok(Some(self.on_disk.get_or_init(|| file)))
+    }
+}
+
+#[cfg(all(test, feature = "fs", not(target_family = "wasm")))]
+mod small_temp_file_tests {
+    use super::*;
+    use crate::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn a_temporary_file_moves_to_disk_only_when_it_is_large() {
+        let io: Arc<dyn IO> = Arc::new(PlatformIO::new().unwrap());
+        let temp = SmallTempFile {
+            io: io.clone(),
+            temp_store: crate::TempStore::Default,
+            bytes: Default::default(),
+            on_disk: Default::default(),
+        };
+        let read = |pos: u64, length: usize| {
+            let buffer = Arc::new(Buffer::new_temporary(length));
+            let count = Arc::new(AtomicU64::new(0));
+            let seen = count.clone();
+            let completion = Completion::new_read(buffer.clone(), move |result| {
+                seen.store(result.unwrap().1 as u64, Ordering::SeqCst);
+                None
+            });
+            io.wait_for_completion(temp.pread(pos, completion).unwrap())
+                .unwrap();
+            buffer.as_slice()[..count.load(Ordering::SeqCst) as usize].to_vec()
+        };
+        let write = |pos: u64, content: Vec<u8>| {
+            let completion = Completion::new_write(|result| {
+                result.unwrap();
+            });
+            let content = Arc::new(Buffer::new(content));
+            io.wait_for_completion(temp.pwrite(pos, content, completion).unwrap())
+                .unwrap();
+        };
+
+        assert!(read(0, 4).is_empty());
+        write(2, vec![7; 4096]);
+        assert_eq!(read(0, 4), [0, 0, 7, 7]);
+        assert_eq!(read(4096, 100), [7, 7]);
+        assert_eq!(temp.size().unwrap(), 4098);
+        assert!(temp.on_disk.get().is_none());
+
+        write(TEMP_FILE_BYTES_IN_MEMORY, vec![9; 10]);
+        assert_eq!(read(0, 4), [0, 0, 7, 7]);
+        assert_eq!(read(TEMP_FILE_BYTES_IN_MEMORY, 100), [9; 10]);
+        assert_eq!(temp.size().unwrap(), TEMP_FILE_BYTES_IN_MEMORY + 10);
+        assert!(temp.bytes.lock().is_empty());
+
+        let folder = temp.on_disk.get().unwrap().temp_dir.as_ref().unwrap();
+        let folder = folder.path().to_owned();
+        assert!(folder.exists());
+        drop(temp);
+        assert!(!folder.exists());
     }
 }
 
