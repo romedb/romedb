@@ -478,3 +478,43 @@ test('closing an embedded database cancels its running exports first', async t =
   assert.ok(['RDB_CANCELLED', 'finished'].includes(outcome), outcome);
   assert.deepEqual((await names(directory)).filter(name => !name.startsWith('app.')), outcome === 'finished' ? ['copy.romedb'] : []);
 });
+
+test('writes sent together share a commit and keep their own outcomes, order and replay', async t => {
+  const { file } = await fixture(t);
+  const db = await openEmbedded({ path: file, create: true });
+  t.after(() => db.close());
+  await db.writeAtomic([{ sql: 'CREATE TABLE data (id INTEGER PRIMARY KEY, n INTEGER)' }, { sql: 'INSERT INTO data VALUES (0, 0)' }]);
+  const start = db.sequence;
+  const add = n => db.writeAtomic([{ sql: 'UPDATE data SET n = n + 1 WHERE id = 0' }, { sql: 'INSERT INTO data VALUES ($id, $id) RETURNING (SELECT n FROM data WHERE id = 0)', params: { $id: BigInt(n) } }]);
+  const repeated = db.prepareWrite([{ sql: 'UPDATE data SET n = n + 100 WHERE id = 0' }]);
+  const outcomes = await Promise.allSettled([
+    add(1), add(2),
+    add(1), // The key exists: only this request is undone, its update too.
+    add(3),
+    db.submit(repeated), db.submit(repeated),
+    db.writeAtomic([{ sql: 'CREATE TABLE later (id INTEGER PRIMARY KEY)' }]),
+    db.writeAtomic([{ sql: 'INSERT INTO later VALUES (1)' }]),
+    add(4),
+  ]);
+  assert.deepEqual(outcomes.map(({ status }) => status), ['fulfilled', 'fulfilled', 'rejected', 'fulfilled', 'fulfilled', 'fulfilled', 'fulfilled', 'fulfilled', 'fulfilled']);
+  assert.equal(outcomes[2].reason.outcome, 'rolled-back');
+  assert.deepEqual([0, 1, 3, 8].map(index => outcomes[index].value.results[1].rows[0][0]), [1n, 2n, 3n, 104n]);
+  assert.deepEqual(outcomes[5].value, outcomes[4].value);
+  assert.deepEqual([0, 1, 3, 4, 6, 7, 8].map(index => outcomes[index].value.sequence - start), [1, 2, 4, 5, 6, 7, 8]);
+  assert.deepEqual((await db.read([{ sql: 'SELECT id, n FROM data ORDER BY id' }])).results[0].rows, [[0n, 104n], [1n, 1n], [2n, 2n], [3n, 3n], [4n, 4n]]);
+});
+
+test('a cancelled write among writes sent together does not undo the others', async t => {
+  const { file } = await fixture(t);
+  const db = await openEmbedded({ path: file, create: true });
+  t.after(() => db.close());
+  await db.writeAtomic([{ sql: 'CREATE TABLE data (id INTEGER PRIMARY KEY)' }]);
+  const controller = new AbortController();
+  const insert = (id, options) => db.writeAtomic([{ sql: `INSERT INTO data VALUES (${id})` }], options);
+  const writes = [insert(1), insert(2, { signal: controller.signal }), insert(3)];
+  controller.abort();
+  const outcomes = await Promise.allSettled(writes);
+  assert.deepEqual(outcomes.map(({ status }) => status), ['fulfilled', 'rejected', 'fulfilled']);
+  const rows = (await db.read([{ sql: 'SELECT id FROM data ORDER BY id' }])).results[0].rows.flat();
+  assert(rows.includes(1n) && rows.includes(3n));
+});

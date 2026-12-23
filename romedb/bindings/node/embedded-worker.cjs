@@ -1,5 +1,5 @@
 'use strict';
-const { parentPort, workerData } = require('node:worker_threads');
+const { parentPort, receiveMessageOnPort, workerData } = require('node:worker_threads');
 const { createHash } = require('node:crypto');
 const { NativeDatabase, cancelOperation } = require('./native.cjs');
 const { validatePrepared } = require('./client.cjs');
@@ -20,7 +20,93 @@ try {
   parentPort.close();
 }
 
-if (database) parentPort.on('message', ({ id, operation, body, cancellationKey }) => {
+if (database) parentPort.on('message', message => {
+  const queue = [message];
+  // Writes that arrived while an earlier request ran can share one commit. Everything
+  // taken from the port here is handled in the order it was sent.
+  if (message.operation === 'write') for (let next; (next = receiveMessageOnPort(parentPort));) queue.push(next.message);
+  while (queue.length) {
+    const done = writeTogether(queue);
+    if (done) queue.splice(0, done);
+    else handle(queue.shift());
+  }
+});
+
+// Runs the writes at the start of the queue in one durable commit and returns how many it
+// answered. Every request still succeeds or fails on its own. Returns 0 when the first one
+// has to run alone.
+function writeTogether(queue) {
+  const writes = [];
+  const identities = new Set();
+  let position = sequence;
+  if (!fenced) for (const { id, operation, body, cancellationKey } of queue) {
+    if (operation !== 'write') break;
+    let admitted;
+    try { admitted = admit(body, false, position); } catch { break; }
+    const { request, hash } = admitted;
+    if (admitted.replayed || identities.has(request.requestId)) break;
+    if (request.ifSequence !== undefined && request.ifSequence !== position) break;
+    identities.add(request.requestId);
+    writes.push({ id, request, hash, cancellationKey });
+    position++;
+  }
+  if (writes.length < 2) return 0;
+  let report;
+  try {
+    report = JSON.parse(database.executeAtomicRequests(writes.map(({ request }) => atomicBody(request, false)), writes.map(({ cancellationKey }) => cancellationKey)));
+  } catch (error) { report = { execution: { error: { message: error.message } } }; }
+  if (report.execution.error || report.transaction.after !== 'autocommit') {
+    fenced = true;
+    for (const { id } of writes) parentPort.postMessage({ id, error: { code: 'RDB_STORAGE', message: 'Atomic request outcome is uncertain; close and reconcile the database', outcome: 'unknown' } });
+    return writes.length;
+  }
+  const outcomes = report.execution.result;
+  if (outcomes === null) {
+    for (const message of queue.slice(0, writes.length)) handle(message);
+    return writes.length;
+  }
+  writes.forEach(({ id, request, hash }, index) => {
+    const { error, result } = outcomes[index];
+    parentPort.postMessage({ id, result: publish(request, hash, error ? { error } : result) });
+  });
+  return writes.length;
+}
+
+// Checks a request against the adapter's position and its saved receipts.
+function admit(body, reading, position) {
+  const request = JSON.parse(body);
+  let writeBody = body;
+  if (reading) {
+    if (request.readVersion !== 2 || request.ifSequence !== undefined) fail('RDB_VALIDATION', 'Invalid fresh read envelope', 'read-failed');
+    const { readVersion, ...rest } = request;
+    writeBody = JSON.stringify(rest);
+  }
+  validatePrepared({ version: 1, url: workerData.url, databaseId: workerData.databaseId, body: writeBody });
+  // Only a write is saved under its hash.
+  const hash = reading ? undefined : createHash('sha256').update(body).digest('hex');
+  if (!reading && receipts.has(request.requestId)) {
+    const receipt = receipts.get(request.requestId);
+    if (receipt.hash !== hash) fail('RDB_REQUEST_IDENTITY', 'Request ID was reused with another body', 'unknown');
+    return { request, hash, replayed: receipt.result };
+  }
+  if (request.afterSequence > position || (!reading && position - request.afterSequence >= 64)) fail('RDB_CONFLICT', 'Request position is ahead or its replay window expired; reconcile the request', reading ? 'read-failed' : 'unknown');
+  if (position >= Number.MAX_SAFE_INTEGER - 1 && !reading) fail('RDB_LIMIT', 'Adapter sequence is exhausted', 'not-sent');
+  return { request, hash };
+}
+
+function atomicBody(request, readOnly) {
+  return JSON.stringify({ readOnly, statements: request.statements, ...(request.workLimits === undefined ? {} : { workLimits: request.workLimits }) });
+}
+
+// Gives a finished write its place in the sequence and saves its reply for a retry.
+function publish(request, hash, outcome) {
+  const result = { ...outcome, requestId: request.requestId, sequence: ++sequence };
+  receipts.set(request.requestId, { hash, result });
+  if (receipts.size > 64) receipts.delete(receipts.keys().next().value);
+  return result;
+}
+
+function handle({ id, operation, body, cancellationKey }) {
   try {
     if (operation === 'close') {
       for (const key of copies.keys()) cancelOperation(key);
@@ -64,28 +150,16 @@ if (database) parentPort.on('message', ({ id, operation, body, cancellationKey }
     }
     if (!['read', 'write'].includes(operation)) fail('RDB_UNSUPPORTED', 'Unknown embedded operation', 'not-sent');
     const reading = operation === 'read';
-    const request = JSON.parse(body);
-    let writeBody = body;
-    if (reading) {
-      if (request.readVersion !== 2 || request.ifSequence !== undefined) fail('RDB_VALIDATION', 'Invalid fresh read envelope', 'read-failed');
-      const { readVersion, ...rest } = request;
-      writeBody = JSON.stringify(rest);
-    }
-    validatePrepared({ version: 1, url: workerData.url, databaseId: workerData.databaseId, body: writeBody });
-    const hash = createHash('sha256').update(body).digest('hex');
-    if (!reading && receipts.has(request.requestId)) {
-      const receipt = receipts.get(request.requestId);
-      if (receipt.hash !== hash) fail('RDB_REQUEST_IDENTITY', 'Request ID was reused with another body', 'unknown');
-      parentPort.postMessage({ id, result: receipt.result });
+    const { request, hash, replayed } = admit(body, reading, sequence);
+    if (replayed) {
+      parentPort.postMessage({ id, result: replayed });
       return;
     }
-    if (request.afterSequence > sequence || (!reading && sequence - request.afterSequence >= 64)) fail('RDB_CONFLICT', 'Request position is ahead or its replay window expired; reconcile the request', reading ? 'read-failed' : 'unknown');
-    if (sequence >= Number.MAX_SAFE_INTEGER - 1 && !reading) fail('RDB_LIMIT', 'Adapter sequence is exhausted', 'not-sent');
     let result;
     if (!reading && request.ifSequence !== undefined && request.ifSequence !== sequence) {
       result = { error: { code: 'RDB_CONFLICT', message: 'Sequence changed; refresh before saving' } };
     } else {
-      const report = JSON.parse(database.executeAtomicRequest(JSON.stringify({ readOnly: reading, statements: request.statements, ...(request.workLimits === undefined ? {} : { workLimits: request.workLimits }) }), cancellationKey));
+      const report = JSON.parse(database.executeAtomicRequest(atomicBody(request, reading), cancellationKey));
       if (report.execution.error) {
         const error = report.execution.error;
         if (['RDB_STORAGE', 'RDB_ROLLBACK'].includes(error.code) || report.transaction.after !== 'autocommit') {
@@ -97,17 +171,13 @@ if (database) parentPort.on('message', ({ id, operation, body, cancellationKey }
       } else result = report.execution.result;
     }
     if (reading) result = { ...result, readVersion: 2, requestId: request.requestId, sequence };
-    else {
-      result = { ...result, requestId: request.requestId, sequence: ++sequence };
-      receipts.set(request.requestId, { hash, result });
-      if (receipts.size > 64) receipts.delete(receipts.keys().next().value);
-    }
+    else result = publish(request, hash, result);
     parentPort.postMessage({ id, result });
   } catch (error) {
     const coded = operation === 'export' ? /^(RDB_[A-Z0-9_]+): (.*)$/s.exec(error.message) : null;
     parentPort.postMessage({ id, error: { code: coded?.[1] ?? error.code ?? 'RDB_VALIDATION', message: String(coded?.[2] ?? error.message).slice(0, 2048), outcome: error.outcome ?? (operation === 'read' || operation === 'export' ? 'read-failed' : 'unknown') } });
   }
-});
+}
 
 function fail(code, message, outcome) {
   const error = new Error(message);

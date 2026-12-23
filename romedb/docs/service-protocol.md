@@ -192,7 +192,9 @@ non-atomic `executeBatch` operation or give it implicit atomic behavior.
 
 The native-only entry `@romedb/node/embedded-client` exports
 `openEmbedded({ path })` and the same client types. It implements the new methods
-with one operation on one native worker connection per batch. It enforces the same value/row limits
+with one operation on one native worker connection per batch. Writes that wait while
+another request runs can share one durable commit. Each keeps its own outcome, limits
+and sequence number, and none is answered before that commit. It enforces the same value/row limits
 and rejects user transaction control inside managed operations. It requires no
 token or service. Embedded recovery is scoped to that adapter and its lifetime;
 cross-process durable replay belongs to the service and Cloud.

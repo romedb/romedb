@@ -214,18 +214,43 @@ impl NativeDatabase {
         cancellation_key: Option<String>,
     ) -> napi::Result<String> {
         let token = match cancellation_key {
-            Some(key) => cancellations()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&key.parse::<u64>().map_err(error)?)
-                .cloned()
-                .ok_or_else(|| error("unknown cancellation token"))?,
+            Some(key) => cancellation_token(&key)?,
             None => romedb::CancellationToken::new(),
         };
         self.report(|connection| {
             connection
                 .execute_atomic_request(&body, &token)
                 .map(JsonText)
+        })
+    }
+    /// Run several write requests in one durable commit. The result is one outcome
+    /// for each request, or null when they must run one at a time.
+    #[napi]
+    pub fn execute_atomic_requests(
+        &self,
+        bodies: Vec<String>,
+        cancellation_keys: Vec<String>,
+    ) -> napi::Result<String> {
+        if bodies.len() != cancellation_keys.len() {
+            return Err(error("each request needs one cancellation token"));
+        }
+        let requests = bodies
+            .into_iter()
+            .zip(&cancellation_keys)
+            .map(|(body, key)| Ok((body, cancellation_token(key)?)))
+            .collect::<napi::Result<Vec<_>>>()?;
+        self.report(|connection| {
+            let outcomes = connection.execute_atomic_requests(&requests)?;
+            Ok(JsonText(match outcomes {
+                None => "null".into(),
+                Some(outcomes) => {
+                    let outcomes = outcomes
+                        .into_iter()
+                        .map(|outcome| wrap_json(execution_field(outcome), "{", "}"))
+                        .collect::<Vec<_>>();
+                    format!("[{}]", outcomes.join(","))
+                }
+            }))
         })
     }
     #[napi]
@@ -612,6 +637,15 @@ impl NativeDatabase {
             &format!("}},\"transaction\":{transaction}}}"),
         ))
     }
+}
+
+fn cancellation_token(key: &str) -> napi::Result<romedb::CancellationToken> {
+    cancellations()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key.parse::<u64>().map_err(error)?)
+        .cloned()
+        .ok_or_else(|| error("unknown cancellation token"))
 }
 
 fn decode_parameters(input: &str) -> romedb::Result<romedb::Parameters> {
