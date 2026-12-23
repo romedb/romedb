@@ -25,7 +25,12 @@ romedb sqlite check app.sqlite
 
 If the check refuses the file, tell the user exactly what it found, and stop before you change code. Do not leave a table out silently. Usual answers, on a **copy** of the SQLite file and only when the user agrees:
 
-- **An FTS5 table:** drop it in the copy. After the import, move its text to a collection (step 5) and add a RomeDB full-text index.
+- **An FTS5 table:** first find out where its text is. Read the definition and the triggers with `SELECT type, name, sql FROM sqlite_schema`.
+  - `content='notes'`: the text is in the table `notes`.
+  - No `content` option: the FTS5 table itself holds the text. **Copy it to an ordinary table before you drop it:** `CREATE TABLE notes_text AS SELECT rowid AS id, title, body FROM notes_fts;`
+  - `content=''`: the text cannot be read back. Get it from where it came from.
+
+  Then drop the triggers that write to the FTS5 table, and the table. After the import, move the text to a collection (step 5) and add a full-text index.
 - **A generated column or `WITHOUT ROWID`:** make the table again without it, copy the rows, and calculate the value in the query.
 - **`auto_vacuum`:** run `PRAGMA auto_vacuum = NONE; VACUUM;`.
 

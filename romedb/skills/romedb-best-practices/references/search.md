@@ -37,7 +37,7 @@ const { results } = await db.read([{
 }]);
 ```
 
-Query words: `tea lake` finds either, `+tea +lake` both, `-milk` leaves out, `"egg coffee"` a phrase, `cof*` a prefix, `cofee~1` one wrong letter. A query with a mistake, such as an open quote, fails: catch the error when a user typed it.
+Query words: `tea lake` finds either, `+tea +lake` both, `-milk` leaves out, `"egg coffee"` a phrase, `cof*` a prefix, `cofee~1` one wrong letter. A query with a mistake fails with `RDB_VALIDATION`: an open quote, or only words with `-`. When a user typed it, catch that error, or keep only the letters and digits if you do not offer these forms. An empty query finds nothing.
 
 `tokenizer = 'ngram'` matches parts of words. To change options, drop the index and make it again.
 

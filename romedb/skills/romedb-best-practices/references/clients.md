@@ -29,7 +29,18 @@ await db.writeAtomic([
 
 `read` cannot change anything, and all its queries see one moment. `writeAtomic` commits everything or nothing. Up to 256 statements in one call. A call stops after 20 seconds unless you pass `{ timeoutMs }`.
 
-- **Workers:** `connect` for each request is fine, since it does not wait for the network. Put the token in a secret, not in `vars`.
+Both return `results`, one for each statement, with `columns`, `rows` and `affected` (the changed rows, a `bigint`). An `UPDATE` that matches nothing is not an error, so look at `affected` or at the rows of `RETURNING`:
+
+```js
+const { results: [change] } = await db.writeAtomic([
+  { sql: 'UPDATE posts SET status = $s WHERE id = $id', params: { $s: 'published', $id: new Record('posts', key) } },
+]);
+if (change.affected === 0n) throw new Error('This post does not exist');
+```
+
+When one statement must stop the others, let the database refuse it. With `CHECK(balance >= 0)` on the table, a transfer that takes too much fails with `RDB_CONSTRAINT`, and nothing of the batch stays.
+
+- **Workers:** `connect` for each request is fine, since it does not wait for the network. Put the URL in `vars` of `wrangler.jsonc` and the token in a secret: `npx wrangler secret put ROMEDB_TOKEN`. No `nodejs_compat` flag is needed.
 - **Next.js:** put `connect` in one file with `import 'server-only'`. There is no pool to manage.
 - **Development:** `romedb serve app.romedb --create` gives `http://127.0.0.1:4321/v1/database` and writes the token to `app.romedb.token`. Keep that file out of git.
 
@@ -47,7 +58,9 @@ const db = await openEmbedded({ path, create: !existsSync(path) });
 
 `create: true` fails if the file exists. Open the file once when the server starts, share `db`, and call `await db.close()` at the end.
 
-`AsyncDatabase` from `@romedb/node` has one call for each statement: `execute`, `all`, `first`, `exactlyOne`, and `migrate`. `Database` is the same but blocks: use it in scripts, not in a server.
+`AsyncDatabase` from `@romedb/node` has one call for each statement: `execute`, `all`, `first`, `exactlyOne`, and `migrate`. `openEmbedded` has no `migrate`: run `romedb --migrate`, or open the file with `AsyncDatabase` once at the start, migrate and close it.
+
+`Database` is the same as `AsyncDatabase` but blocks: use it in scripts, not in a server.
 
 In Next.js, add `serverExternalPackages: ['@romedb/node']` to the configuration.
 

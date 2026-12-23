@@ -80,7 +80,7 @@ export async function searchPosts(db, words, locale) {
 ```
 
 - Put the filter in the fifth argument, not in a `WHERE` outside.
-- Return early for empty input. A query with a mistake, such as an open quote, throws: show "no results" or a hint, not a server error.
+- Return early for empty input. A query with a mistake, such as an open quote, fails with `RDB_VALIDATION`: show "no results" or a hint, not a server error.
 - `search::snippet` gives a list of `{text, match}` parts of plain text. Escape them as usual when you show them.
 - For a vector search, make the embedding of the query with the same model as the documents, and bind `Vector.float32(...)`. Also write the embedding when a document is created or its text changes, and add a script for the documents that exist.
 - For a map, use `search::near(index, point, metres)` or `search::nearest(index, point, count)`.

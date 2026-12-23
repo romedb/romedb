@@ -78,6 +78,15 @@ UPDATE people:linh MERGE {visits: 2} RETURNING doc::diff() AS changes;
 
 `RETURNING` reads the result in the same step. Do not read the record again.
 
+To fill a collection from a query, name the fields. Without `id`, RomeDB makes the keys:
+
+```romeql
+CREATE TABLE old_notes(id INTEGER PRIMARY KEY, body TEXT);
+INSERT INTO old_notes VALUES (1, 'Tea');
+CREATE TABLE notes;
+INSERT INTO notes(id, body) SELECT type::record('notes', id), body FROM old_notes;
+```
+
 ## Delete
 
 ```romeql
