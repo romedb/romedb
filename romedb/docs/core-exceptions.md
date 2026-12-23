@@ -7,6 +7,17 @@ below tracks upstream replacement candidates; no patch is removed from the
 existing pinned engine merely because a newer upstream revision contains a fix.
 No automatic removal or periodic monitoring is configured.
 
+## Change counters can be reset (2026-12-23)
+
+`Connection::reset_change_counters` in `core/connection.rs` is an addition. It makes
+`last_insert_rowid()`, `changes()` and `total_changes()` read as on a new connection.
+`romedb serve` keeps its request connections open between requests and calls it before
+each one, so that a request cannot read the counters of the request before it.
+
+Keep this exception while a RomeDB host shares a connection between callers. The
+regression is `requests_reuse_a_connection_that_keeps_nothing_of_the_request_before` in
+`romedb/service/src/lib.rs`.
+
 ## The progress handler is consulted before a statement ends (2026-12-23)
 
 RomeDB checks its cancellation tokens in the progress handler. It asked for the handler at

@@ -202,6 +202,10 @@ pub async fn serve_directory(
     .await
 }
 
+const MOST_CONNECTIONS: usize = 64;
+/// How long a connection may wait for the headers of its next request.
+const IDLE_CONNECTION_SECONDS: u64 = 5;
+
 async fn serve_target(
     listener: TcpListener,
     target: Target,
@@ -217,7 +221,7 @@ async fn serve_target(
         ));
     }
     let token = Arc::new(token);
-    let connections = Arc::new(Semaphore::new(64));
+    let connections = Arc::new(Semaphore::new(MOST_CONNECTIONS));
     let jobs = Arc::new(Semaphore::new(MAX_DATABASE_JOBS as usize));
     let body_bytes = Arc::new(Semaphore::new(MAX_BODY_BYTES_IN_MEMORY));
     let (stopping, _) = watch::channel(false);
@@ -232,12 +236,12 @@ async fn serve_target(
             accepted = listener.accept() => {
                 let (stream, _) = match accepted { Ok(accepted) => accepted, Err(error) => break Err(error.into()) };
                 let permit = match connections.clone().try_acquire_owned() { Ok(permit) => permit, Err(_) => { drop(stream); continue; } };
-                let context = Context { target: target.clone(), files: files.clone(), token: token.clone(), jobs: jobs.clone(), body_bytes: body_bytes.clone(), port: address.port() };
+                let context = Context { target: target.clone(), files: files.clone(), token: token.clone(), connections: connections.clone(), jobs: jobs.clone(), body_bytes: body_bytes.clone(), port: address.port() };
                 let mut stopped = stopping.subscribe();
                 tasks.spawn(async move {
                     let _permit = permit;
                     let mut builder = http1::Builder::new();
-                    builder.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(5)).max_headers(32).max_buf_size(16384);
+                    builder.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(IDLE_CONNECTION_SECONDS)).max_headers(32).max_buf_size(16384);
                     let connection = builder.serve_connection(TokioIo::new(stream), service_fn(move |request| dispatch(context.clone(), request)));
                     tokio::pin!(connection);
                     tokio::select! {
@@ -273,6 +277,7 @@ struct Context {
     /// The file store of the one database. A directory keeps a store for each database.
     files: Option<Arc<FileStore>>,
     token: Arc<Token>,
+    connections: Arc<Semaphore>,
     jobs: Arc<Semaphore>,
     body_bytes: Arc<Semaphore>,
     port: u16,
@@ -289,8 +294,9 @@ async fn dispatch(
         && !request.uri().path().ends_with("/read")
         && !request.uri().path().ends_with("/query")
         && !request.uri().path().ends_with("/file");
+    let connections = context.connections.clone();
     let response = match process(context, request).await {
-        Ok(response) => response,
+        Ok(response) => keep_connection_open(response, &connections),
         Err(error) => {
             let status = match error.code.as_str() {
                 "RDB_AUTH" => StatusCode::UNAUTHORIZED,
@@ -316,6 +322,24 @@ async fn dispatch(
         }
     };
     Ok(response)
+}
+
+/// Lets the client send its next request on the same connection. A connection that waits
+/// for a request takes a place, so once half the places are taken every reply closes its
+/// connection again and new clients still get in.
+fn keep_connection_open(mut reply: Response<Body>, connections: &Semaphore) -> Response<Body> {
+    if reply.headers().contains_key(header::CONNECTION)
+        && connections.available_permits() >= MOST_CONNECTIONS / 2
+    {
+        reply.headers_mut().remove(header::CONNECTION);
+        // Tells the client to stop using the connection before this side closes it.
+        reply.headers_mut().insert(
+            "keep-alive",
+            header::HeaderValue::from_str(&format!("timeout={IDLE_CONNECTION_SECONDS}"))
+                .expect("a number is a valid header value"),
+        );
+    }
+    reply
 }
 
 /// A request under `.../files`, or the usage of an organization's files.

@@ -37,6 +37,81 @@ async fn send(
     .unwrap()
 }
 
+/// Send one request on a connection that stays open and read exactly its reply.
+fn send_on(stream: &mut TcpStream, token: &str, body: &str) -> (String, Value) {
+    let request = format!("POST /v1/database/read HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", stream.peer_addr().unwrap(), body.len());
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).unwrap();
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).unwrap();
+    (head, serde_json::from_slice(&body).unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_sends_many_requests_on_one_connection_until_places_run_short() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = Arc::new(DatabaseService::create(&directory.path().join("app.romedb")).unwrap());
+    let token_path = directory.path().join("service.token");
+    let auth = Token::load_or_create(&token_path).unwrap();
+    let token = std::fs::read_to_string(&token_path)
+        .unwrap()
+        .trim_end()
+        .to_owned();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = oneshot::channel();
+    let server = tokio::spawn(serve(listener, database, auth, async {
+        let _ = stopped.await;
+    }));
+    let waiting = tokio::task::spawn_blocking(move || {
+        let connect = || {
+            let stream = TcpStream::connect(address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            stream
+        };
+        let read = |n: usize| {
+            json!({"readVersion":2,"requestId":format!("read-{n}"),"afterSequence":0,"statements":[{"sql":format!("SELECT {n}")}]}).to_string()
+        };
+        let mut stream = connect();
+        for n in 0..5 {
+            let (head, reply) = send_on(&mut stream, &token, &read(n));
+            assert!(head.contains("keep-alive: timeout=5\r\n"), "{head}");
+            assert!(!head.contains("connection: close"), "{head}");
+            assert_eq!(reply["requestId"], format!("read-{n}"));
+        }
+        let mut waiting = (0..40).map(|_| connect()).collect::<Vec<_>>();
+        let last = waiting.last_mut().unwrap();
+        let (head, _) = send_on(last, &token, &read(6));
+        assert!(head.contains("connection: close\r\n"), "{head}");
+        assert_eq!(last.read(&mut [0]).unwrap(), 0);
+        (stream, waiting)
+    })
+    .await
+    .unwrap();
+    // Connections that wait for a request do not hold up a shutdown.
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(4), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    drop(waiting);
+}
+
 async fn send_declared_length(address: SocketAddr, token: &str, path: &str, length: usize) -> u16 {
     let request = format!("POST {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
     tokio::task::spawn_blocking(move || {
