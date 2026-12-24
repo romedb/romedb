@@ -639,13 +639,13 @@ with the same `maxOpen` and close the least recently used one yourself.
 `close()` of the last client checkpoints the MVCC log into the database file, so the
 next open has no log to replay. Then it releases the OS lock of the file. Reopening a
 closed file takes about 75 to 90 ms on Linux x64 (release build, 2026-11-02), nearly
-independent of its size. Each open file has its own worker thread, and starting it
+independent of its size. Each open file has its own worker thread that writes, and starting it
 and loading the addon in it takes about 60 ms of that. The engine opens in about
 9 ms, and closing with the checkpoint takes about 10 ms.
 
 ### Batches and sequences
 
-Clients of the same canonical file in one Node module share one native worker. Each
+Clients of the same canonical file in one Node module share its workers. Each
 batch runs as one worker operation inside a managed transaction. All statements are
 validated before any runs, and user transaction control is refused. A failure or an
 exceeded result or work limit rolls back the whole batch. The `executeBatch`
@@ -660,6 +660,29 @@ service URL.
 `info()` also returns `engineVersion`, the RomeDB release of the native engine.
 Database URLs report it from local services 2.7.0 and later and from Cloud. Older
 services do not report it.
+
+### Reads at the same time
+
+Writes run on one worker. When a read would have to wait, up to three more workers start,
+and each reads through its own connection. A program that sends one request at a time
+never starts them. A read worker that has no work for 30 seconds stops.
+Each extra worker has its own page cache and index readers. On Linux, with
+50,000 articles, one used about 25 MB after many reads by ID, and about 80 MB
+after many text and vector searches.
+
+A read contains every write that was confirmed before you sent it. It does not wait for
+a write that you have not awaited:
+
+```js
+const write = rql.writeAtomic([{ sql: 'INSERT INTO notes {n: 1}' }]);
+await rql.read([{ sql: 'SELECT count() FROM notes' }]); // may not contain the note
+await write;
+await rql.read([{ sql: 'SELECT count() FROM notes' }]); // contains the note
+```
+
+The `sequence` of a result is the last write in the snapshot that was read.
+`last_insert_rowid()` and `changes()` belong to one connection, so do not read them in a
+request of their own; use `RETURNING` in the write.
 
 ### Write recovery
 
@@ -682,7 +705,7 @@ of 1 to 600,000. Give a long request more time:
 await db.writeAtomic([{ sql: 'CREATE INDEX p_created ON p(created)' }], { timeoutMs: 600_000 });
 ```
 
-A write that times out is rolled back when the engine stops, and other requests wait for
+A write that times out is rolled back when the engine stops, and other writes wait for
 it until then. If its statements have finished, the timeout does not stop the commit: the
 write can still succeed, and `recover` tells you. The commit of a large index can take
 longer than its statement. Large writes and index builds need memory for the changed rows. Opening
@@ -690,8 +713,8 @@ also has a deadline, of 1 to 120,000 ms. If opening expires, cleanup continues u
 native startup returns. Filesystem work and native cleanup do not stop early.
 
 `close()` stops requests from that client and cancels its outstanding work. The last
-client runs the remaining worker queue, closes the native handle and waits for the
-worker to exit. Await `close()` of every client to release the file.
+client runs the remaining requests, closes the native handles and waits for the
+workers to exit. Await `close()` of every client to release the file.
 
 ### Copying a database into a file
 

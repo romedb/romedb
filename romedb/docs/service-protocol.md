@@ -220,9 +220,32 @@ non-atomic `executeBatch` operation or give it implicit atomic behavior.
 
 The native-only entry `@romedb/node/embedded-client` exports
 `openEmbedded({ path })` and the same client types. It implements the new methods
-with one operation on one native worker connection per batch. Writes that wait while
-another request runs can share one durable commit. Each keeps its own outcome, limits
-and sequence number, and none is answered before that commit. It enforces the same value/row limits
+with one operation on one native worker connection per batch. Writes run on one worker.
+Writes that wait while another request runs can share one durable commit. Each keeps its
+own outcome, limits and sequence number, and none is answered before that commit.
+
+Reads run at the same time on up to four workers: the one that writes and at most three
+that only read. `info()` reports this as `activeRequests: 4`. A read worker starts when a
+read would have to wait, and stops after 30 to 40 seconds without a read, so a caller that
+sends one request at a time uses only the first worker. The rules for reads are:
+
+- `sequence` is the last write in the snapshot of the read. No commit is published while
+  a snapshot starts, so the two always match.
+- A read contains every write up to its `afterSequence`. If one of those writes still
+  waits in the queue, the read runs after it.
+- A read does not wait for a write that is not confirmed yet and that `afterSequence`
+  does not name. Before, all requests ran in the order they were sent. Await the write,
+  or pass its sequence, to read its result.
+- A schema change waits for the running reads, and later reads wait for it. So does one
+  write when the MVCC log has reached 16 MiB, because the engine can merge the log only
+  while no read runs. The timeout of the waiting write does not end this wait, so one
+  very long read can delay it.
+- After a commit that was not confirmed, every worker refuses new requests.
+- While a table made with `CREATE TABLE temp.name` exists, all reads run on the worker
+  that writes, because only its connection has that table.
+- All workers use the one open database of the process, so the file has one owner.
+
+The adapter enforces the same value/row limits
 and rejects user transaction control inside managed operations. It requires no
 token or service. Embedded recovery is scoped to that adapter and its lifetime;
 cross-process durable replay belongs to the service and Cloud.
@@ -235,7 +258,7 @@ and the hosted common fixture pass qualification.
 The adapter opens only MVCC files (`create: true` makes one) and refuses WAL files
 with `RDB_UNSUPPORTED` before writing to them. It enables foreign keys on its managed
 connection. `maxOpen` bounds the different files open in one process (default 16),
-and closing the last client checkpoints the MVCC log. Clients for the same canonical file in one Node module share a worker
+and closing the last client checkpoints the MVCC log. Clients for the same canonical file in one Node module share its workers
 and revision. Other native handles do not advance that revision. Capabilities
 state `sequenceScope: 'adapter'` and `replayDurability: 'adapter-lifetime'`.
 The last client's close ends the replay lifetime. Reopening creates a new
@@ -303,8 +326,8 @@ How a copy is made:
 
 - The engine's `VACUUM INTO` runs on a separate connection, inside one read
   transaction. Commits wait only until that transaction has started; the reported
-  sequence is read at that moment. On `openEmbedded`, writes run on the adapter's
-  worker thread, which waits the same way.
+  sequence is read at that moment. On `openEmbedded`, writes run on one worker
+  thread, which waits the same way.
 - The copy is built in a new folder with mode 0700. For `GET .../file` and the
   streaming `exportFile`, the folder is beside the database file. The finished copy
   is opened and its name is removed before it is sent, so a stopped download leaves
