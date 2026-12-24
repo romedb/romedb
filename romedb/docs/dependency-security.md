@@ -6,6 +6,10 @@ covers 362 package/version identities against the RustSec advisory database at
 
 No shipping package changed from 0.2.37 other than the nine RomeDB workspace packages, which move to 0.2.38.
 
+At release time, the same scan of build commit `095f5ad5` against the advisory
+database at `33414a2a2e25a68505e69d6961660fe410126d90` (1,691 advisories)
+found the same accepted finding and no other.
+
 ## Dependency security review for 0.2.37
 Reviewed 2026-12-23 for the Linux x64 0.2.37 candidate. The exact lockfile scan
 covers 362 package/version identities against the RustSec advisory database at
