@@ -44,6 +44,7 @@ When one statement must stop the others, let the database refuse it. With `CHECK
 - **Next.js:** put `connect` in one file with `import 'server-only'`. There is no pool to manage.
 - **Development:** `romedb serve app.romedb --create` gives `http://127.0.0.1:4321/v1/database` and writes the token to `app.romedb.token`. Keep that file out of git.
 - **A server that stays on:** `romedb serve app.romedb --daemon` makes a systemd service on Linux. It starts with the computer. `--remove-daemon` removes it. Ask the user before you run either.
+- **Long calls:** `romedb serve` stops a call after 15 seconds. For an index on a large table, start it with `--timeout 600` and pass `{ timeoutMs: 600_000 }` to the call. A database that you run yourself has no limit on the rows that a call reads or changes.
 
 ## Embedded
 
@@ -57,7 +58,7 @@ const path = 'app.romedb';
 const db = await openEmbedded({ path, create: !existsSync(path) });
 ```
 
-`create: true` fails if the file exists. Open the file once when the server starts, share `db`, and call `await db.close()` at the end.
+`create: true` fails if the file exists. Open the file once when the server starts, share `db`, and call `await db.close()` at the end. Up to four reads run at once, and a read contains every write sent before it. Do not call `last_insert_rowid()` or `changes()` in a separate `read`: use `RETURNING` in the write.
 
 `AsyncDatabase` from `@romedb/node` has one call for each statement: `execute`, `all`, `first`, `exactlyOne`, and `migrate`. `openEmbedded` has no `migrate`: run `romedb --migrate`, or open the file with `AsyncDatabase` once at the start, migrate and close it.
 
