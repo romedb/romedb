@@ -7271,6 +7271,73 @@ fn fts_auto_merge_spares_large_segments() {
     );
 }
 
+#[cfg(all(feature = "fts", feature = "test_helper", not(target_family = "wasm")))]
+#[test]
+fn fts_auto_merge_stays_rare_when_large_segments_fill_the_limit() {
+    const THRESHOLD: usize = 8;
+    const LARGE_SEGMENTS: usize = THRESHOLD - 1;
+    const LARGE_ROWS: usize = 900;
+    const INSERTS: usize = 40;
+    for mvcc in [false, true] {
+        let tmp_db = TempDatabase::builder()
+            .with_opts(turso_core::DatabaseOpts::new().with_index_method(true))
+            .with_mvcc(mvcc)
+            .build();
+        let conn = tmp_db.connect_limbo();
+        conn.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, body TEXT)")
+            .unwrap();
+        conn.execute("CREATE INDEX docs_fts ON docs USING fts(body)")
+            .unwrap();
+        conn.execute("PRAGMA fts_merge_threshold = 0").unwrap();
+        for segment in 0..LARGE_SEGMENTS {
+            let rows = (0..LARGE_ROWS)
+                .map(|row| {
+                    let id = segment * LARGE_ROWS + row;
+                    let words: Vec<_> =
+                        (0..20).map(|n| format!("w{}", id * 31 + n * 977)).collect();
+                    format!("({id}, 'corpus {}')", words.join(" "))
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            conn.execute(format!("INSERT INTO docs VALUES {rows}"))
+                .unwrap();
+        }
+        let before = fts_stats_in_txn(&tmp_db, &conn, "docs", "docs_fts");
+        assert_eq!(before.segment_count, Some(LARGE_SEGMENTS));
+        assert!(before.cached_bytes.unwrap() / LARGE_SEGMENTS > 100 * 1024);
+
+        conn.execute(format!("PRAGMA fts_merge_threshold = {THRESHOLD}"))
+            .unwrap();
+        let mut merges = 0;
+        let mut segments = LARGE_SEGMENTS;
+        for id in 0..INSERTS {
+            conn.execute(format!(
+                "INSERT INTO docs VALUES ({}, 'tiny doc')",
+                100_000 + id
+            ))
+            .unwrap();
+            let stats = fts_stats_in_txn(&tmp_db, &conn, "docs", "docs_fts");
+            let segments_now = stats.segment_count.unwrap();
+            assert!(segments_now <= THRESHOLD);
+            merges += usize::from(segments_now <= segments);
+            segments = segments_now;
+        }
+        assert!(
+            (1..=INSERTS / 3 + 1).contains(&merges),
+            "{merges} merges in {INSERTS} inserts (mvcc={mvcc})"
+        );
+        for (word, count) in [("corpus", LARGE_SEGMENTS * LARGE_ROWS), ("tiny", INSERTS)] {
+            assert_eq!(
+                limbo_exec_rows(
+                    &conn,
+                    &format!("SELECT count(*) FROM docs WHERE fts_match(body, '{word}')"),
+                ),
+                vec![vec![rusqlite::types::Value::Integer(count as i64)]]
+            );
+        }
+    }
+}
+
 /// B2 dead-space awareness: a segment that is at least half tombstoned is
 /// picked by the write-path merge even when its size tier would spare it.
 #[cfg(all(feature = "fts", feature = "test_helper", not(target_family = "wasm")))]

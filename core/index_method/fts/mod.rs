@@ -2414,46 +2414,25 @@ impl FtsCursor {
     /// Which visible segments the write-path merge should rewrite (B2):
     /// - a segment at least half tombstoned is always a candidate —
     ///   rewriting reclaims its dead space no matter how big it is;
-    /// - otherwise candidates are every clean segment at or below the
-    ///   smallest size layer holding at least two of them, so one huge
-    ///   segment is not rewritten on every trigger.
+    /// - the smallest clean segments are candidates, as many as
+    ///   `clean_segments_to_merge` says.
     ///
     /// Returns an empty set when nothing is worth rewriting (no pair of
     /// mergeable clean segments and no tombstone-heavy segment).
-    fn auto_merge_candidates(&self) -> HashSet<SegmentId> {
-        /// ParadeDB-style size layers. Segments at or past the last
-        /// boundary never merge on size grounds.
-        const FTS_MERGE_LAYER_BYTES: [u64; 4] = [100 << 10, 1 << 20, 100 << 20, 1 << 30];
-        fn segment_bytes(segment: &LoadedSegment) -> u64 {
-            segment.descriptor.files.iter().map(|file| file.size).sum()
-        }
-
-        let mut candidates: HashSet<SegmentId> = self
-            .segments
-            .iter()
-            .filter(|segment| {
+    fn auto_merge_candidates(&self, threshold: usize) -> HashSet<SegmentId> {
+        let (tombstone_heavy, mut clean): (Vec<_>, Vec<_>) =
+            self.segments.iter().partition(|segment| {
                 segment.descriptor.max_doc > 0
                     && segment.deleted.len() as u64 * 2 >= u64::from(segment.descriptor.max_doc)
-            })
+            });
+        clean.sort_by_key(|segment| segment.bytes());
+        let clean_bytes: Vec<u64> = clean.iter().map(|segment| segment.bytes()).collect();
+        let clean_count = clean_segments_to_merge(&clean_bytes, tombstone_heavy.len(), threshold);
+        tombstone_heavy
+            .into_iter()
+            .chain(clean.into_iter().take(clean_count))
             .map(LoadedSegment::id)
-            .collect();
-        for ceiling in FTS_MERGE_LAYER_BYTES {
-            let group: Vec<SegmentId> = self
-                .segments
-                .iter()
-                .filter(|segment| {
-                    !candidates.contains(&segment.id()) && segment_bytes(segment) <= ceiling
-                })
-                .map(LoadedSegment::id)
-                .collect();
-            if group.len() >= 2 {
-                candidates.extend(group);
-                return candidates;
-            }
-        }
-        // No clean tier is mergeable; rewriting only pays off if a
-        // tombstone-heavy segment reclaims space.
-        candidates
+            .collect()
     }
 
     /// Complete any in-flight or due batch publication before a mutation.
@@ -2959,6 +2938,39 @@ impl Drop for FtsCursor {
             );
         }
     }
+}
+
+/// How many of the clean segments, smallest first, one merge should rewrite.
+///
+/// It is the smallest size layer that holds at least two segments, so one huge
+/// segment is not rewritten on every trigger. If the segments that stay would leave
+/// less than a quarter of `threshold` free, almost every insert would start another
+/// merge. The merge then also takes the next smallest segments, until half is free.
+fn clean_segments_to_merge(
+    ascending_bytes: &[u64],
+    tombstone_heavy: usize,
+    threshold: usize,
+) -> usize {
+    /// ParadeDB-style size layers. Segments past the last boundary never
+    /// merge on size grounds.
+    const FTS_MERGE_LAYER_BYTES: [u64; 4] = [100 << 10, 1 << 20, 100 << 20, 1 << 30];
+    let layers = FTS_MERGE_LAYER_BYTES
+        .map(|ceiling| ascending_bytes.partition_point(|bytes| *bytes <= ceiling));
+    let layer = layers.into_iter().find(|count| *count >= 2).unwrap_or(0);
+    let mergeable = layers[layers.len() - 1];
+
+    let merged = usize::from(layer + tombstone_heavy > 0);
+    let segments_after = ascending_bytes.len() - layer + merged;
+    if segments_after + threshold / 4 <= threshold {
+        return layer;
+    }
+    let count = (ascending_bytes.len() + 1)
+        .saturating_sub(threshold / 2)
+        .clamp(layer, mergeable);
+    if count + tombstone_heavy < 2 {
+        return layer;
+    }
+    count
 }
 
 impl IndexMethodCursor for FtsCursor {
@@ -3573,7 +3585,7 @@ impl IndexMethodCursor for FtsCursor {
                         self.statement_commit_state = StatementCommitState::Finish;
                         continue;
                     }
-                    let candidates = self.auto_merge_candidates();
+                    let candidates = self.auto_merge_candidates(threshold);
                     if candidates.is_empty() {
                         self.statement_commit_state = StatementCommitState::Finish;
                         continue;

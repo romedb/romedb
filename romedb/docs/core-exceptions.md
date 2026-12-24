@@ -7,6 +7,49 @@ below tracks upstream replacement candidates; no patch is removed from the
 existing pinned engine merely because a newer upstream revision contains a fix.
 No automatic removal or periodic monitoring is configured.
 
+## Full-text merges keep room for new segments (2026-12-24)
+
+A statement that leaves more than `PRAGMA fts_merge_threshold` segments (32) merges the
+smallest size layer that holds two of them. When larger segments nearly filled the limit,
+that freed almost no room, so almost every insert started another merge.
+
+`clean_segments_to_merge` in `core/index_method/fts/mod.rs` still starts with that layer.
+If the merge would leave less than a quarter of the limit free, it also takes the next
+smallest segments, until half of the limit is free. At the limit of 32, two merges are
+then at least nine inserts apart. Segments over 1 GiB are still never merged for their
+size, so an index with more than 24 of those can merge more often. The file format does
+not change.
+
+Measured with 1,500 single inserts into an index of each size, two rounds on one computer,
+medians and maximums in milliseconds:
+
+| Articles | Merges | Median | p95 | Slowest |
+|---|---|---|---|---|
+| 40,000 | 197 to 118 | 11.1 to 10.9 | 24.6 to 24.4 | 117 to 306 |
+| 45,000 | 273 to 102 | 11.4 to 11.1 | 25.3 to 24.4 | 120 to 372 |
+| 50,000 | 701 to 103 | 13.3 to 10.9 | 27.0 to 24.3 | 112 to 508 |
+| 55,000 | 451 to 103 | 11.3 to 11.1 | 28.7 to 25.1 | 958 to 614 |
+
+In the first 400 inserts at 55,000 articles the merges go from 399 to 25, and the median
+from 23.3 to 11.8 ms. The merges do not change at 20,000, 30,000, 35,000, 60,000, 65,000,
+70,000 and 80,000 articles, where enough room was left.
+
+The insert that also merges larger segments is slower than any other, about 110 ms for
+each megabyte. There was one in those 1,500 inserts. The old rule makes such a merge
+later, and it is larger. In a simulation of 100,000 single inserts after 50,000 articles,
+the largest merge goes from 6.8 to 3.1 MB, all merges together from 819 to 496 MB, and
+the merges over 1 MB from 9 to 15.
+
+The website benchmark (three alternating rounds, medians) shows `insert` at 11.8 and 11.5
+ms, its p95 at 24.9 and 22.7 ms, and `insert 16 at once` at 369 and 409 a second. Those
+two differ by less than the rounds do.
+
+Keep this exception until upstream leaves room after a merge. The regressions are
+`single_inserts_never_merge_more_often_than_every_ninth_time` and the three `merge_takes_`
+and `merge_never_takes_` tests in `core/index_method/fts/tests.rs`, and
+`fts_auto_merge_stays_rare_when_large_segments_fill_the_limit` in
+`tests/integration/index_method/mod.rs`, which had 39 merges in 40 inserts before.
+
 ## Inserts of one transaction share a full-text segment (2026-12-23)
 
 Each statement that wrote to a full-text index built one Tantivy segment when it ended.
@@ -67,7 +110,7 @@ and a median of 11.9 to 13.1 ms instead of 10.7 to 11.2 ms. At other index sizes
 goes either way: 20,000 articles gave 19 merges instead of 41 in 400 inserts, and 80,000
 gave 21 instead of 66. The worst size measured was 55,000 articles, where 32 segments were
 left and almost every insert merged: a median of 21.8 ms instead of 11.7 ms. Away from the
-limit a single insert costs the same as before. The merge rule is unchanged.
+limit a single insert costs the same as before. The entry above changes the merge rule.
 
 ## Change counters can be reset (2026-12-23)
 

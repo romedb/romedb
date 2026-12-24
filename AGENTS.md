@@ -250,7 +250,13 @@ estimate passes the limit stops with an interrupt before COMMIT, like the mutati
 Keep it until upstream can limit the log size of a transaction before its commit; the
 register has the regressions.
 
-Newest patch (2026-12-23): **inserts of one transaction share a full-text segment**,
+Newest patch (2026-12-24): **full-text merges keep room for new segments**,
+`clean_segments_to_merge` in `core/index_method/fts/mod.rs`. A merge that would leave less
+than a quarter of `fts_merge_threshold` free also takes the next smallest segments, until
+half is free. Without it almost every insert merged when larger segments nearly filled the
+limit. Keep it until upstream leaves room after a merge; the register has the regressions.
+
+Newer patch (2026-12-23): **inserts of one transaction share a full-text segment**,
 `write_held_index_rows` in `core/connection.rs`, `held_docs` in
 `core/index_method/fts/mod.rs` and `must_write_held_index_rows_first` in
 `core/vdbe/execute.rs`. A statement in an explicit transaction that only added rows leaves
