@@ -39,11 +39,14 @@ SELECT record::table(id) AS collection, record::id(id) AS key FROM people;
 ```romeql
 INSERT INTO posts:one {title: 'One', author: people:linh, reviewers: [people:linh], tags: ['news', 'food'], jobs: [{title: 'Edit', on: true}]};
 
-SELECT title, author.{name, city} FROM posts;
-SELECT title, author.{name}.name AS author FROM posts;
+SELECT p.title, p.author.name FROM posts p;
+SELECT p.title, p.author.{name, city} AS author FROM posts p;
+SELECT p.title FROM posts p WHERE p.author.city = 'Hanoi' ORDER BY p.author.name;
 SELECT title FROM posts WHERE author = people:linh;
 SELECT * FROM posts ORDER BY title LIMIT 20 FETCH author, reviewers;
 ```
+
+A path through a link works in every clause of a query, but it cannot use an index of the linked collection. To filter a large collection by a field of the linked record, write a `JOIN`. `CHECK`, computed fields and index keys stop at the link.
 
 `FETCH` comes last and puts the whole linked document in place of the ID. Filters and sorting run before it. A link to a missing record gives null.
 
