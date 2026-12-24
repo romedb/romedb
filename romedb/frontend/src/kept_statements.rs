@@ -2,15 +2,17 @@
 //!
 //! A request repeats a few internal statements many times: a commit with 250
 //! edges reads the same catalog rows and checks the same endpoint tables 500
-//! times. Compiling each one again costs more than running it.
-use crate::{Connection, EngineValue, Result};
-use std::collections::HashMap;
+//! times. Compiling each one again costs more than running it. The decoded
+//! collection definitions are kept for the same time, under the same rules.
+use crate::{Collection, Connection, EngineValue, Result};
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use turso_core::Statement;
 
 /// More distinct texts than one request normally uses. Reaching it starts over.
 const MOST_STATEMENTS: usize = 64;
+const MOST_COLLECTIONS: usize = 64;
 
 /// Statements are kept only until the outermost scope ends. A rollback can undo
 /// a schema change and return the schema version to an earlier number, so the
@@ -22,6 +24,8 @@ pub(crate) struct KeptStatements(Mutex<Kept>);
 struct Kept {
     open_scopes: usize,
     statements: HashMap<String, Statement>,
+    collections: HashMap<String, Arc<Collection>>,
+    collection_names: Option<Arc<HashSet<String>>>,
 }
 
 impl Connection {
@@ -32,6 +36,9 @@ impl Connection {
         params: &[EngineValue],
         work: impl FnOnce(&mut Statement) -> Result<T>,
     ) -> Result<T> {
+        if changes_catalog(sql) {
+            self.kept_statements.clear();
+        }
         let mut statement = match self.kept_statements.take(sql) {
             Some(statement) => {
                 self.interrupt_if_cancelled()?;
@@ -58,18 +65,18 @@ impl KeptStatements {
     }
 
     pub(crate) fn clear(&self) {
-        let statements = std::mem::take(&mut self.lock().statements);
-        drop(statements);
+        let dropped = self.lock().empty();
+        drop(dropped);
     }
 
     /// The statement leaves the map while it runs, so a nested use of the same
     /// text compiles its own copy.
-    fn take(&self, sql: &str) -> Option<Statement> {
+    pub(crate) fn take(&self, sql: &str) -> Option<Statement> {
         self.lock().statements.remove(sql)
     }
 
     /// Keep a statement that ran to its end. One that failed is dropped instead.
-    fn keep(&self, sql: &str, mut statement: Statement) {
+    pub(crate) fn keep(&self, sql: &str, mut statement: Statement) {
         if self.lock().open_scopes == 0 || !is_row_statement(sql) || statement.reset().is_err() {
             return;
         }
@@ -86,8 +93,47 @@ impl KeptStatements {
         drop(full);
     }
 
+    pub(crate) fn collection(&self, name: &str) -> Option<Arc<Collection>> {
+        self.lock().collections.get(name).cloned()
+    }
+
+    pub(crate) fn keep_collection(&self, name: &str, collection: &Arc<Collection>) {
+        let mut kept = self.lock();
+        if kept.open_scopes == 0 {
+            return;
+        }
+        if kept.collections.len() >= MOST_COLLECTIONS {
+            kept.collections.clear();
+        }
+        kept.collections.insert(name.to_owned(), collection.clone());
+    }
+
+    pub(crate) fn collection_names(&self) -> Option<Arc<HashSet<String>>> {
+        self.lock().collection_names.clone()
+    }
+
+    pub(crate) fn keep_collection_names(&self, names: &Arc<HashSet<String>>) {
+        let mut kept = self.lock();
+        if kept.open_scopes > 0 {
+            kept.collection_names = Some(names.clone());
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Kept> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Kept {
+    /// What was kept, for the caller to drop after it releases the lock.
+    fn empty(&mut self) -> Kept {
+        std::mem::replace(
+            self,
+            Kept {
+                open_scopes: self.open_scopes,
+                ..Kept::default()
+            },
+        )
     }
 }
 
@@ -98,9 +144,9 @@ impl Drop for Scope<'_> {
         let mut kept = self.0.lock();
         kept.open_scopes -= 1;
         if kept.open_scopes == 0 {
-            let statements = std::mem::take(&mut kept.statements);
+            let dropped = kept.empty();
             drop(kept);
-            drop(statements);
+            drop(dropped);
         }
     }
 }
@@ -109,6 +155,10 @@ impl Drop for Scope<'_> {
 /// dropped before it runs.
 pub(crate) fn keeps_compiled_statements(sql: &str) -> bool {
     is_row_statement(sql) || starts_with_any(sql, &["WITH", "SAVEPOINT", "RELEASE"])
+}
+
+fn changes_catalog(sql: &str) -> bool {
+    !starts_with_any(sql, &["SELECT"]) && sql.contains("__romedb_catalog")
 }
 
 fn is_row_statement(sql: &str) -> bool {

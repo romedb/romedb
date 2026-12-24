@@ -173,7 +173,7 @@ fn display(record: &crate::Record) -> String {
 /// TEXT or INTEGER primary key.
 #[derive(Clone)]
 pub(crate) enum Node {
-    Collection(Collection),
+    Collection(std::sync::Arc<Collection>),
     Table(TableNode),
 }
 #[derive(Clone)]
@@ -193,7 +193,7 @@ impl Node {
 
 impl Connection {
     pub(crate) fn graph_node(&self, name: &str) -> Result<Node> {
-        match self.catalog(name) {
+        match self.shared_catalog(name) {
             Ok(collection) => Ok(Node::Collection(collection)),
             Err(Error::NotFound(_)) => {
                 let name = canonical(name)?;
@@ -306,7 +306,7 @@ impl Connection {
                     .iter()
                     .any(|c: &Collection| c.name == collection.name)
                 {
-                    endpoints.push(collection);
+                    endpoints.push(std::sync::Arc::unwrap_or_clone(collection));
                 }
             }
             self.create_collection(&name, false)?;

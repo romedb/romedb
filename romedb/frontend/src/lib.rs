@@ -39,6 +39,7 @@ mod integrity;
 pub use integrity::{IntegrityLimits, IntegrityReport};
 mod interrupt;
 mod kept_statements;
+mod known_text;
 mod wal_replication;
 mod wire_json;
 pub use wal_replication::WalPosition;
@@ -459,6 +460,7 @@ impl Database {
             work_meter: Default::default(),
             cancellation: Default::default(),
             kept_statements: Default::default(),
+            known_texts: Default::default(),
             meter_catalog_reads: Default::default(),
             meter_schema_changes: Default::default(),
             host_access: Default::default(),
@@ -597,6 +599,7 @@ pub struct Connection {
     work_meter: std::sync::Mutex<Option<Arc<turso_core::execution_meter::ExecutionMeter>>>,
     cancellation: std::sync::Mutex<Option<Arc<interrupt::ActiveCancellation>>>,
     kept_statements: kept_statements::KeptStatements,
+    known_texts: known_text::KnownTexts,
     meter_catalog_reads: std::sync::atomic::AtomicBool,
     meter_schema_changes: std::sync::atomic::AtomicBool,
     host_access: std::sync::atomic::AtomicBool,
@@ -793,24 +796,43 @@ impl Connection {
         }
     }
     fn catalog(&self, name: &str) -> Result<Collection> {
+        Ok(Arc::unwrap_or_clone(self.shared_catalog(name)?))
+    }
+    /// The definition of a collection. Inside an atomic scope it is read and
+    /// decoded once, until a statement changes the schema or the catalog.
+    fn shared_catalog(&self, name: &str) -> Result<Arc<Collection>> {
         let name = canonical(name)?;
+        // A metered INFO must be charged for every catalog row it uses.
+        let metered = self
+            .meter_catalog_reads
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if !metered {
+            if let Some(collection) = self.kept_statements.collection(&name) {
+                self.interrupt_if_cancelled()?;
+                return Ok(collection);
+            }
+        }
         let rows = self.run(
             "SELECT metadata FROM __romedb_catalog WHERE name = ?1",
             &[text(&name)],
         )?;
         match rows.first().and_then(|r| r.first()) {
-            Some(EngineValue::Text(t)) => catalog::decode(t.as_str(), &name),
+            Some(EngineValue::Text(t)) => {
+                let collection = Arc::new(catalog::decode(t.as_str(), &name)?);
+                self.kept_statements.keep_collection(&name, &collection);
+                Ok(collection)
+            }
             None => Err(Error::NotFound(name)),
             _ => Err(Error::Storage("invalid collection metadata".into())),
         }
     }
     // Call inside the write's atomic scope: failed writes also undo creation.
-    fn collection_for_write(&self, name: &str) -> Result<Collection> {
-        match self.catalog(name) {
+    fn collection_for_write(&self, name: &str) -> Result<Arc<Collection>> {
+        match self.shared_catalog(name) {
             Ok(collection) => Ok(collection),
             Err(Error::NotFound(_)) => {
                 self.create_collection(name, false)?;
-                self.catalog(name)
+                self.shared_catalog(name)
             }
             Err(error) => Err(error),
         }
@@ -1994,6 +2016,22 @@ impl Connection {
             }
         }
     }
+    fn collection_names(&self) -> Result<Arc<std::collections::HashSet<String>>> {
+        if let Some(names) = self.kept_statements.collection_names() {
+            return Ok(names);
+        }
+        let names = self
+            .run("SELECT name FROM __romedb_catalog", &[])?
+            .into_iter()
+            .filter_map(|row| match row.into_iter().next() {
+                Some(EngineValue::Text(name)) => Some(name.as_str().to_owned()),
+                _ => None,
+            })
+            .collect();
+        let names = Arc::new(names);
+        self.kept_statements.keep_collection_names(&names);
+        Ok(names)
+    }
     pub(crate) fn guard_native_sql(&self, sql: &str) -> Result<()> {
         if matches!(
             select::parsed(sql),
@@ -2024,7 +2062,7 @@ impl Connection {
             }
         }
         let tokens = guard::native_tokens(sql)?;
-        let collections = self.run("SELECT name FROM __romedb_catalog", &[])?;
+        let collections = self.collection_names()?;
         for token in &tokens {
             // Reject unresolved managed references; value literals in covered AST
             // contexts have been removed from this guard-only token stream.
@@ -2037,9 +2075,7 @@ impl Connection {
                 let name = token.text.to_ascii_lowercase();
                 if guard::reserved_name(&name)
                     || name == "writable_schema"
-                    || collections
-                        .iter()
-                        .any(|r| matches!(&r[0], EngineValue::Text(t) if t.as_str() == name))
+                    || collections.contains(&name)
                 {
                     return Err(Error::Unsupported(
                         "managed collection SQL requires logical lowering".into(),
@@ -2076,8 +2112,16 @@ impl Connection {
         if !romeql_parser::tokenize(&sql[stmt.tail_offset()..])?.is_empty() {
             return Err(Error::Unsupported("execute accepts one statement".into()));
         }
+        self.run_native(&mut stmt, params, limits)
+    }
+    fn run_native(
+        &self,
+        stmt: &mut turso_core::Statement,
+        params: &Parameters,
+        limits: Option<ResultLimits>,
+    ) -> Result<ProfiledQuery> {
         for (name, value) in params {
-            let index = bind_index(&stmt, name).ok_or_else(|| Error::Parameter(name.clone()))?;
+            let index = bind_index(stmt, name).ok_or_else(|| Error::Parameter(name.clone()))?;
             stmt.bind_at(index, scalar(value)?)?;
         }
         let columns: Vec<String> = (0..stmt.num_columns())
@@ -2086,7 +2130,7 @@ impl Connection {
         let mut budget = budget::ResultBudget::new(limits, &columns)?;
         let mut rows = Vec::new();
         let mut failure = None;
-        let execution = self.meter_statement(&mut stmt, |stmt| {
+        let execution = self.meter_statement(stmt, |stmt| {
             parser_stack(|| {
                 stmt.run_with_row_callback(|row| {
                     let output: Vec<_> = row.get_values().cloned().map(from_engine).collect();
@@ -2113,7 +2157,7 @@ impl Connection {
                 rows,
                 affected: stmt.n_change(),
             },
-            metrics: QueryMetrics::from_statement(&stmt),
+            metrics: QueryMetrics::from_statement(stmt),
         })
     }
 }

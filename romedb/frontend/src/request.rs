@@ -338,7 +338,7 @@ impl Connection {
         token: &crate::CancellationToken,
     ) -> Result<QueryResult> {
         self.with_cancellation(token, || {
-            let kind = Self::request_statement_kind(sql)?;
+            let kind = self.known_statement_kind(sql)?;
             let results = budget.results;
             let reads = remaining(budget.max_reads, budget.rows_read);
             let mutations = remaining(budget.max_mutations, budget.row_mutations);
