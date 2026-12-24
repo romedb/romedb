@@ -508,7 +508,9 @@ impl DatabaseService {
             }
         };
         let mut budget = request.budget()?;
-        for _ in 0..16 {
+        let conflict_wait_ends = deadline.min(Instant::now() + WRITE_CONFLICT_WAIT);
+        let mut attempts = 0;
+        while attempts < 16 {
             budget = request.budget()?;
             self.check_fence()?;
             let scope = self.connection()?;
@@ -526,6 +528,21 @@ impl DatabaseService {
             {
                 scope.rollback()?;
                 return Ok(None);
+            }
+            // Another request holds a row that this one writes. It commits or rolls back
+            // within its own attempt, so this request runs again after it. Publishing the
+            // failure instead would be a commit of its own, which makes every request
+            // beside it run again, the one that holds the row too.
+            if !schema_change
+                && result
+                    .as_ref()
+                    .is_err_and(|error| error.code() == "RDB_WRITE_CONFLICT")
+                && Instant::now() < conflict_wait_ends
+            {
+                scope.rollback()?;
+                drop(scope);
+                std::thread::sleep(WRITE_CONFLICT_PAUSE);
+                continue;
             }
             let result = result.map_err(Error::from);
             let mut publication = self.lock_before(deadline, || self.publication.try_lock())?;
@@ -560,6 +577,7 @@ impl DatabaseService {
             };
             if snapshot != publication.sequence {
                 scope.rollback()?;
+                attempts += 1;
                 continue;
             }
             let response = serde_json::to_string(
@@ -851,6 +869,10 @@ impl Drop for Scope {
 const SHUTDOWN_CHECKPOINT_WAIT: Duration = Duration::from_secs(30);
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const HOST_QUERY_ATTEMPTS: usize = 4;
+/// How long a write waits for the write that holds one of its rows, and the pause between
+/// two attempts. After it the conflict is the request's answer.
+const WRITE_CONFLICT_WAIT: Duration = Duration::from_secs(5);
+const WRITE_CONFLICT_PAUSE: Duration = Duration::from_millis(2);
 
 fn check_position(request: &Request, sequence: u64) -> Result<()> {
     if sequence > request::MAX_SEQUENCE {
