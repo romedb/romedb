@@ -1,0 +1,49 @@
+{
+  "version": "0.2.38",
+  "verifiedAtUtc": "2026-12-24T11:36:14.382236+00:00",
+  "releaseUrl": "https://github.com/romedb/romedb/releases/tag/romedb-v0.2.38",
+  "archiveUrl": "https://github.com/romedb/romedb/releases/download/romedb-v0.2.38/romedb-0.2.38-linux-x64.tar.gz",
+  "archiveSha256": "04a1a07d14050f47ef806355661877a03aa1cfcee92af2d97f9635e7eaf1aec0",
+  "archiveBytes": 106905801,
+  "archiveReproduced": "the downloaded tar.gz is byte-identical to the archive built from the assembled bundle (fixed owner and commit-time mtimes)",
+  "sourceCommit": "095f5ad5a92680352c0c9061e476f36fba07d15f",
+  "sourceArchiveSha256": "1a1e809b08b74d1a28cdeaa1e8f309873785ea138627616f335e7cac7663e0d0",
+  "anonymousDownload": true,
+  "outerChecksumMatches": true,
+  "internalChecksumsPass": true,
+  "internalFiles": 426,
+  "sourceArchiveMatchesTag": "the tag is on the manifest's source commit and the source archive has the manifest's checksum",
+  "cAbiSmoke": "not repeated on the download; the c-abi group passed on the same files before assembly",
+  "cliVersion": "bin/romedb --version prints 'romedb 0.2.38'",
+  "nodePackageAsset": {
+    "url": "https://github.com/romedb/romedb/releases/download/romedb-v0.2.38/romedb-node-0.2.38.tgz",
+    "sha256": "185b3bdbbe9773880499fa46b2bb7785827fd2befaad880f1b14239ab26d91f5",
+    "bytes": 15920132,
+    "matchesBundle": "byte-identical to packages/romedb-node-0.2.38.tgz in the archive"
+  },
+  "npmPackage": {
+    "url": "https://www.npmjs.com/package/@romedb/node/v/0.2.38",
+    "tarball": "https://registry.npmjs.org/@romedb/node/-/node-0.2.38.tgz",
+    "matchesAsset": "the registry tarball is byte-identical to romedb-node-0.2.38.tgz",
+    "dependsOn": "@romedb/client 0.2.38",
+    "publishedBy": "GitHub Actions run https://github.com/romedb/romedb/actions/runs/51575999258 of npm-publish.yml through npm trusted publishing, without an npm token",
+    "provenance": "npm audit signatures reports a verified attestation; transparency log https://search.sigstore.dev/?logIndex=4577233271"
+  },
+  "consumerChecks": "from clean npm installs of @romedb/client and @romedb/node 0.2.38, on Node 22.0.0 and 24.19.0: one installed copy of @romedb/client; Record is the same class through @romedb/client and @romedb/node/client; @romedb/client/uploads gives createUploader as CommonJS and as an ES module; db.files of a Cloud connection has its calls, with the job calls and createDownloadUrls; openEmbedded allows four active requests, each of twelve reads started beside writes contains the writes sent before it, and a read of 1,500,000 rows is not stopped by a work limit; waitForJob returns a job that ends as skipped, with its reason; floats written as parameters and computed in a query come back with the same values; an array and an object written as SET values of UPDATE, and an array in ON CONFLICT DO UPDATE, are stored; a null test on a field that holds an array or an object answers, in both directions; a plain path reads a field of the linked record in the select list and the WHERE clause; embedded writes made together keep their own results; a streamed exportFile gives the whole database file and leaves no file beside the database; the released bin/romedb serve stores a 9 MiB file sent by the published client in two parts, shows its row in romedb_files, gives its bytes back through one and through several download URLs, reports usage, answers \"unavailable\" to a job and removes the bytes on delete; in an embedded database CREATE TABLE romedb_mine and an INSERT into romedb_files are refused, and the 0.2.28 statements still run. pnpm add of the romedb-node-0.2.38.tgz asset URL alone installs @romedb/client 0.2.38 from the registry, and the embedded checks pass there",
+  "workersCheck": "not repeated in workerd: the only client change is that the workLimits ceilings of Cloud are checked for Cloud connections alone",
+  "cloudCheck": "romedb/cloud runs this release since 2026-12-24 12:16 UTC as image romedb-engine-0238-r1 (engine commit 095f5ad5a926), in Singapore, US East and Europe; the hosted engine checks pass",
+  "manifestSha256": "af05a42b47d2dfd54ee934f29cd094d6603a65f1bb79656f2c5bb404c305d972",
+  "clientPackageAsset": {
+    "url": "https://github.com/romedb/romedb/releases/download/romedb-v0.2.38/romedb-client-0.2.38.tgz",
+    "sha256": "086a01f46b967e854bcd03fb1b14a733181211c9f65e908e570c5f917a43fadc",
+    "bytes": 61393,
+    "matchesBundle": "byte-identical to packages/romedb-client-0.2.38.tgz in the archive"
+  },
+  "npmClientPackage": {
+    "url": "https://www.npmjs.com/package/@romedb/client/v/0.2.38",
+    "tarball": "https://registry.npmjs.org/@romedb/client/-/client-0.2.38.tgz",
+    "matchesAsset": "the registry tarball is byte-identical to romedb-client-0.2.38.tgz",
+    "publishedBy": "the same run, before @romedb/node",
+    "provenance": "npm audit signatures reports a verified attestation; transparency log https://search.sigstore.dev/?logIndex=4577232661"
+  }
+}
