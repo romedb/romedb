@@ -8,7 +8,7 @@ user-invocable: false
 
 RomeDB is a database for documents, SQL tables, graphs and search. Its language, RomeQL, is SQLite's SQL plus documents. Most SQL knowledge applies. The rules below are where it does not.
 
-Tested with RomeDB 0.2.37. Check the version with `SELECT romedb_version()`. The full documentation is at https://romedb.com/docs.
+Tested with RomeDB 0.2.38. Check the version with `SELECT romedb_version()`. The full documentation is at https://romedb.com/docs.
 
 ## Rules
 
