@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "target": "x86_64-unknown-linux-gnu",
-  "inventorySha256": "655487a67e49a09b97cf282a7d07343bfc2489c39ed97d96f85a5b22cf3a5870",
+  "inventorySha256": "ef485da26d884ec8d2b296744862834cdc1e8d9e743d53b6b8cc9db90735d58b",
   "scope": "Checksummed crate archive notice candidates; not complete notices or linked-binary evidence",
   "packages": [
     {
@@ -3181,24 +3181,24 @@
     },
     {
       "name": "romedb-node",
-      "version": "0.2.36",
+      "version": "0.2.37",
       "status": "workspace_source_requires_separate_review"
     },
     {
       "name": "romedb",
-      "version": "0.2.36",
+      "version": "0.2.37",
       "status": "workspace_source_requires_separate_review"
     },
     {
       "name": "romeql-parser",
-      "version": "0.2.36",
+      "version": "0.2.37",
       "status": "workspace_source_requires_separate_review"
     },
     {
       "name": "rquickjs-core",
-      "version": "0.13.0",
+      "version": "0.15.0",
       "status": "archive_verified",
-      "archiveSha256": "7c6dbfedfbf458dc119c21ccd032c7527d185210b11a1ae796cd04106e6db280",
+      "archiveSha256": "4e1d41096cc0f517c0549e590c4aeca7ddde905b5e8db4a30b184210378f5bc5",
       "declaredLicenseFile": null,
       "noticeCandidates": [],
       "inlineSearchScope": "Code/text files at most 200000 bytes; selected suffixes and marker phrases; not exhaustive",
@@ -3227,23 +3227,28 @@
     },
     {
       "name": "rquickjs-sys",
-      "version": "0.13.0",
+      "version": "0.15.0",
       "status": "archive_verified",
-      "archiveSha256": "53d0aaff245bed1c6f3c39e477fb6b98d710d9d298bfec7c8dfc589bed0e5cef",
+      "archiveSha256": "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940",
       "declaredLicenseFile": null,
       "noticeCandidates": [
         {
           "path": "quickjs/LICENSE",
           "bytes": 1212,
           "sha256": "96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171"
+        },
+        {
+          "path": "vendor/wasi-libc/NOTICE.md",
+          "bytes": 1495,
+          "sha256": "0a0e814a210338c57b9d65eb516546045c0ca8caa308bf29aa3736236b08346b"
         }
       ]
     },
     {
       "name": "rquickjs",
-      "version": "0.13.0",
+      "version": "0.15.0",
       "status": "archive_verified",
-      "archiveSha256": "b7d96fb23e8ff51c8d4772ea84e44b5238543b7d81e9cc23c0219511a8f16482",
+      "archiveSha256": "7a4dcc7db1e888829a16605ecec1c3a9a77aced8f768f2edd8206aabfeeef5eb",
       "declaredLicenseFile": null,
       "noticeCandidates": [
         {

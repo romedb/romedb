@@ -1,4 +1,21 @@
-# Dependency security review for 0.2.36
+# Dependency security review for 0.2.37
+Reviewed 2026-12-23 for the Linux x64 0.2.37 candidate. The exact lockfile scan
+covers 362 package/version identities against the RustSec advisory database at
+`6c06395c4661f1b5e775137d274fe4a5b7bab578` (1,689 advisories) using the pinned
+`cargo-audit 0.22.2` binary. It found no vulnerabilities and the same accepted informational finding as 0.2.36 (RUSTSEC-2026-0543).
+
+The JavaScript engine moves from `rquickjs` 0.13.0 to 0.15.0, for
+[RUSTSEC-2026-0709](https://rustsec.org/advisories/RUSTSEC-2026-0709.html). The QuickJS-NG source
+in versions before 0.15.0 has memory errors that ordinary JavaScript can reach, for example through
+`Map.prototype.clear`. RomeDB runs the source of `CREATE FUNCTION ... LANGUAGE JAVASCRIPT` in this engine
+with `Map`, `Set` and `eval` available, so 0.2.36 is affected: a person who may create a function could
+leave the sandbox and run code in the process of the database. 0.15.0 has all six fixes. No tagged
+QuickJS-NG release has them, so a build against a system QuickJS-NG stays affected.
+
+`memchr` 2.7.6, already in the shipping closure, becomes a direct dependency. No other shipping package
+changed from 0.2.36 other than the nine RomeDB workspace packages, which move to 0.2.37.
+
+## Dependency security review for 0.2.36
 Reviewed 2026-12-21 for the Linux x64 0.2.36 candidate. The exact lockfile scan
 covers 362 package/version identities against the RustSec advisory database at
 `6fe4086e32f60eab01f048dee05c271c9b681994` (1,667 advisories) using the pinned

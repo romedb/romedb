@@ -4,7 +4,7 @@ These notices supplement LICENSE.md and cover the components identified below. T
 
 ## rquickjs 0.13.0
 
-Source: `rquickjs-0.13.0/LICENSE`. Source SHA-256: `976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70`.
+Source: `rquickjs-0.15.0/LICENSE`. Source SHA-256: `976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70`.
 
 MIT License
 
@@ -29,9 +29,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## QuickJS-NG 0.16.2 bundled in rquickjs-sys 0.13.0
+## QuickJS-NG 0.18.0 bundled in rquickjs-sys 0.15.0
 
-Source: `rquickjs-sys-0.13.0/quickjs/LICENSE`. Source SHA-256: `96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171`.
+Source: `rquickjs-sys-0.15.0/quickjs/LICENSE`. Source SHA-256: `96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171`.
 
 The MIT License (MIT)
 

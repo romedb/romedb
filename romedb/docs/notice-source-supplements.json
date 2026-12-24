@@ -85,10 +85,10 @@
   },
   {
    "package": "rquickjs-core",
-   "version": "0.13.0",
-   "sourceRevision": "f3039c8d931417049ce6133b3ff4550ca38438a5",
+   "version": "0.15.0",
+   "sourceRevision": "65683b3eb73a1818287357ddf2c3fddd23d281d4",
    "cratePathInSource": "core",
-   "sourceUrl": "https://raw.githubusercontent.com/DelSkayn/rquickjs/f3039c8d931417049ce6133b3ff4550ca38438a5/LICENSE",
+   "sourceUrl": "https://raw.githubusercontent.com/DelSkayn/rquickjs/65683b3eb73a1818287357ddf2c3fddd23d281d4/LICENSE",
    "sourceSha256": "976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70",
    "sourceFile": "notice-sources/976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70.txt"
   },
@@ -467,7 +467,7 @@
   },
   {
    "package": "romedb",
-   "version": "0.2.36",
+   "version": "0.2.37",
    "manifestPath": "romedb/frontend/Cargo.toml",
    "licenseExpression": "MIT",
    "noticeFiles": [
@@ -479,7 +479,7 @@
   },
   {
    "package": "romeql-parser",
-   "version": "0.2.36",
+   "version": "0.2.37",
    "manifestPath": "romedb/parser/Cargo.toml",
    "licenseExpression": "MIT",
    "noticeFiles": [
@@ -491,7 +491,7 @@
   },
   {
    "package": "romedb-cli",
-   "version": "0.2.36",
+   "version": "0.2.37",
    "manifestPath": "romedb/cli/Cargo.toml",
    "licenseExpression": "MIT",
    "noticeFiles": [
@@ -503,7 +503,7 @@
   },
   {
    "package": "romedb-node",
-   "version": "0.2.36",
+   "version": "0.2.37",
    "manifestPath": "romedb/bindings/node/Cargo.toml",
    "licenseExpression": "MIT",
    "noticeFiles": [
@@ -515,7 +515,7 @@
   },
   {
    "package": "romedb-python",
-   "version": "0.2.36",
+   "version": "0.2.37",
    "manifestPath": "romedb/bindings/python/Cargo.toml",
    "licenseExpression": "MIT",
    "noticeFiles": [
@@ -527,7 +527,7 @@
   },
   {
    "package": "romedb-protocol",
-   "version": "0.2.36",
+   "version": "0.2.37",
    "manifestPath": "romedb/bindings/protocol/Cargo.toml",
    "licenseExpression": "MIT",
    "noticeFiles": [
@@ -539,7 +539,7 @@
   },
   {
    "package": "romedb-c",
-   "version": "0.2.36",
+   "version": "0.2.37",
    "manifestPath": "romedb/bindings/c/Cargo.toml",
    "licenseExpression": "MIT",
    "noticeFiles": [
@@ -551,7 +551,7 @@
   },
   {
    "package": "romedb-service",
-   "version": "0.2.36",
+   "version": "0.2.37",
    "manifestPath": "romedb/service/Cargo.toml",
    "licenseExpression": "MIT",
    "noticeFiles": [
