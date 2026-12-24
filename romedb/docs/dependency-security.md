@@ -15,6 +15,10 @@ QuickJS-NG release has them, so a build against a system QuickJS-NG stays affect
 `memchr` 2.7.6, already in the shipping closure, becomes a direct dependency. No other shipping package
 changed from 0.2.36 other than the nine RomeDB workspace packages, which move to 0.2.37.
 
+At release time, the same scan of build commit `9618118b` against the advisory
+database at `b935532369496f94343cd356147c9516516e0f42` (1,691 advisories)
+found the same accepted finding and no other.
+
 ## Dependency security review for 0.2.36
 Reviewed 2026-12-21 for the Linux x64 0.2.36 candidate. The exact lockfile scan
 covers 362 package/version identities against the RustSec advisory database at
