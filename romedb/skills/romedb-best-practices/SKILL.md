@@ -8,7 +8,7 @@ user-invocable: false
 
 RomeDB is a database for documents, SQL tables, graphs and search. Its language, RomeQL, is SQLite's SQL plus documents. Most SQL knowledge applies. The rules below are where it does not.
 
-Tested with RomeDB 0.2.36. Check the version with `SELECT romedb_version()`. The full documentation is at https://romedb.com/docs.
+Tested with RomeDB 0.2.37. Check the version with `SELECT romedb_version()`. The full documentation is at https://romedb.com/docs.
 
 ## Rules
 
@@ -17,7 +17,7 @@ Tested with RomeDB 0.2.36. Check the version with `SELECT romedb_version()`. The
 3. **Give a collection an alias to read nested fields.** `d.address.city` works. `address.city` fails, because SQL reads `address` as a table.
 4. **`CREATE TABLE posts;` makes a collection of documents. With columns, it makes an SQL table.** The first document makes a collection too. The collection must exist before you add an index, a field rule or an edge table.
 5. **`SELECT *` on a collection returns one column, `document`,** with the whole object. Name the fields when you want columns.
-6. **Follow a link in the same query, with braces:** `p.author.{name}` gives an object, `p.author.{name}.name` gives the value. `p.author.name` can give null. Do not read the linked record with a second query.
+6. **Follow a link in the same query, with a plain path:** `p.author.name` gives the value, `p.author.{name, city}` gives an object. Start the path with the collection or its alias. Do not read the linked record with a second query. Before 0.2.37, `p.author.name` gives null: write `p.author.{name}.name`.
 7. **`SET` and `MERGE` keep the other fields. `CONTENT` removes them.** `UPSERT` creates the record or merges into it.
 8. **A search function returns IDs and scores.** Join back to the collection on `hit.id`. Filter inside the search. A `WHERE` outside runs after the search has chosen its results, so it can leave too few.
 9. **Integers are `bigint` in JavaScript, and `JSON.stringify` refuses them.** With `@romedb/client` and `openEmbedded`, a number with a fraction is a `Float64`, with the number in `.value`. Convert before you send JSON.
@@ -34,7 +34,7 @@ Tested with RomeDB 0.2.36. Check the version with `SELECT romedb_version()`. The
 INSERT INTO people:linh {name: 'Linh', address: {city: 'Hanoi'}};
 INSERT INTO posts:tea {title: 'Tea', status: 'published', author: people:linh, created: 1796025600000};
 
-SELECT p.title, p.author.{name} AS author
+SELECT p.title, p.author.name AS author
 FROM posts p
 WHERE p.status = 'published' AND p.author = people:linh
 ORDER BY p.created DESC
@@ -49,7 +49,7 @@ import { connect, Float64, Record } from '@romedb/client';
 const db = await connect({ url: process.env.ROMEDB_URL, token: process.env.ROMEDB_TOKEN });
 
 const { results } = await db.read([{
-  sql: `SELECT p.title, p.author.{name} AS author
+  sql: `SELECT p.title, p.author.name AS author
         FROM posts p
         WHERE p.status = $status AND p.author = $author
         ORDER BY p.created DESC

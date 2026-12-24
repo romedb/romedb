@@ -43,6 +43,7 @@ When one statement must stop the others, let the database refuse it. With `CHECK
 - **Workers:** `connect` for each request is fine, since it does not wait for the network. Put the URL in `vars` of `wrangler.jsonc` and the token in a secret: `npx wrangler secret put ROMEDB_TOKEN`. No `nodejs_compat` flag is needed.
 - **Next.js:** put `connect` in one file with `import 'server-only'`. There is no pool to manage.
 - **Development:** `romedb serve app.romedb --create` gives `http://127.0.0.1:4321/v1/database` and writes the token to `app.romedb.token`. Keep that file out of git.
+- **A server that stays on:** `romedb serve app.romedb --daemon` makes a systemd service on Linux. It starts with the computer. `--remove-daemon` removes it. Ask the user before you run either.
 
 ## Embedded
 
