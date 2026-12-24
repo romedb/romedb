@@ -11,5 +11,8 @@ romedb = { path = "../../frontend" }
 serde_json.workspace = true
 napi = { version = "=3.8.3", default-features = false, features = ["napi6"] }
 napi-derive = "=3.5.2"
+# The module is loaded into a running process, so its thread-local data cannot
+# rely on the space that the C library reserves at start.
+mimalloc = { workspace = true, features = ["local_dynamic_tls"] }
 [build-dependencies]
 napi-build = "=2.3.1"

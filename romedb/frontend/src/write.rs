@@ -348,24 +348,36 @@ impl Connection {
         self.with_statement_timeout(sql, |sql| {
             crate::parser_stack(|| {
                 use romeql_parser::Statement;
+                if let Some(result) = self.known_native_write(sql, params, limits)? {
+                    return Ok(result);
+                }
                 let mut native_sql = None;
+                let mut plain = false;
+                let mut object_insert = None;
                 let valid = match romeql_parser::parse(sql)? {
-                    Statement::Insert { .. }
-                    | Statement::MutateDocument { .. }
+                    statement @ (Statement::Insert { .. } | Statement::Relate { .. }) => {
+                        object_insert = Some(statement);
+                        true
+                    }
+                    Statement::MutateDocument { .. }
                     | Statement::Upsert { .. }
                     | Statement::Patch { .. }
                     | Statement::PatchWhere { .. }
-                    | Statement::Relate { .. }
                     | Statement::Delete { .. } => true,
                     Statement::Sql(sql) => {
                         let normalized = crate::update::normalize(&sql)?;
                         let syntax = normalized
                             .as_ref()
                             .map_or(sql.as_str(), |value| value.sql.as_str());
+                        let expanded = expand_paths(&expand_records(Some(self), syntax)?)?;
+                        let command = parsed(&expanded)?;
                         let valid = matches!(
-                            parsed(&expand_paths(&expand_records(Some(self), syntax)?)?)?,
+                            &command,
                             Cmd::Stmt(Stmt::Insert { .. } | Stmt::Update(_) | Stmt::Delete { .. })
                         );
+                        plain = normalized.is_none()
+                            && expanded == sql
+                            && crate::known_text::is_plain_write(&command);
                         native_sql = Some(sql);
                         valid
                     }
@@ -375,7 +387,10 @@ impl Connection {
                     return Err(unsupported("write result limits require one data write"));
                 }
                 self.atomic(|| {
-                    let result = if let Some(sql) = &native_sql {
+                    let result = if let Some(statement) = object_insert {
+                        self.reset_spatial_counters();
+                        self.insert_object_in_savepoint(statement, params, Some(limits))?
+                    } else if let Some(sql) = &native_sql {
                         if let Some(result) =
                             self.collection_write_with_limits(sql, params, Some(limits))?
                         {
@@ -383,9 +398,13 @@ impl Connection {
                         } else if let Some(result) = self.collection_select(sql, params)? {
                             result
                         } else {
-                            return self
-                                .native_profiled_with_limits(sql, params, Some(limits))
-                                .map(|profile| profile.result);
+                            let result = self
+                                .native_profiled_with_limits(sql, params, Some(limits))?
+                                .result;
+                            if plain {
+                                self.remember_native_write(sql)?;
+                            }
+                            return Ok(result);
                         }
                     } else {
                         self.execute_inner_with_result_limits(sql, params, Some(limits))?
@@ -660,7 +679,7 @@ impl Connection {
         {
             return Err(unsupported("managed storage writes"));
         }
-        match self.catalog(table.name.as_str()) {
+        match self.shared_catalog(table.name.as_str()) {
             Ok(_) => {}
             Err(Error::NotFound(_)) => {
                 if matches!(statement, Stmt::Update(_) | Stmt::Delete { .. }) {

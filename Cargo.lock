@@ -5586,6 +5586,7 @@ name = "romedb-cli"
 version = "0.2.39"
 dependencies = [
  "libc",
+ "mimalloc",
  "reqwest",
  "romedb",
  "romedb-service",
@@ -5605,6 +5606,7 @@ dependencies = [
 name = "romedb-node"
 version = "0.2.39"
 dependencies = [
+ "mimalloc",
  "napi",
  "napi-build",
  "napi-derive",

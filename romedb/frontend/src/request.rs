@@ -182,9 +182,9 @@ impl Connection {
         budget: MakeBudget,
         run: impl FnOnce(&[crate::PreparedRequestStatement<'_>], &mut RequestBudget) -> Result<T>,
     ) -> Result<T> {
-        let request: AtomicRequest = crate::decode_wire_json(body)?;
+        let mut request: AtomicRequest = crate::decode_wire_json(body)?;
         let statements =
-            crate::request_wire::prepare_statements(&request.statements, request.read_only)?;
+            crate::request_wire::take_statements(self, &mut request.statements, request.read_only)?;
         let mut budget = budget(&request.work_limits.unwrap_or_default())?;
         self.with_cancellation(token, || run(&statements, &mut budget))
     }
@@ -299,8 +299,13 @@ impl Connection {
         let mut results = Vec::new();
         let mut bytes = 2usize;
         for statement in statements {
-            let result =
-                self.execute_request_statement(statement.sql, &statement.params, budget, token)?;
+            let result = self.execute_classified(
+                statement.kind,
+                statement.sql,
+                &statement.params,
+                budget,
+                token,
+            )?;
             if result.affected < 0 {
                 return Err(Error::Validation("negative affected count".into()));
             }
@@ -337,8 +342,19 @@ impl Connection {
         budget: &mut RequestBudget,
         token: &crate::CancellationToken,
     ) -> Result<QueryResult> {
+        let kind = self.with_cancellation(token, || self.known_statement_kind(sql))?;
+        self.execute_classified(kind, sql, params, budget, token)
+    }
+
+    fn execute_classified(
+        &self,
+        kind: RequestStatementKind,
+        sql: &str,
+        params: &Parameters,
+        budget: &mut RequestBudget,
+        token: &crate::CancellationToken,
+    ) -> Result<QueryResult> {
         self.with_cancellation(token, || {
-            let kind = Self::request_statement_kind(sql)?;
             let results = budget.results;
             let reads = remaining(budget.max_reads, budget.rows_read);
             let mutations = remaining(budget.max_mutations, budget.row_mutations);

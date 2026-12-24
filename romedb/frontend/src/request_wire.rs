@@ -4,7 +4,7 @@ type Result<T> = std::result::Result<T, RequestError>;
 type Error = RequestError;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub const MAX_SEQUENCE: u64 = 9_007_199_254_740_990;
 pub const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
@@ -189,44 +189,79 @@ pub(crate) fn prepare_statements(
     statements: &[RequestStatement],
     read_only: bool,
 ) -> crate::Result<Vec<PreparedRequestStatement<'_>>> {
-    if statements.is_empty() || statements.len() > MAX_REQUEST_STATEMENTS {
+    check_statement_count(statements.len())?;
+    let mut kinds = HashMap::new();
+    statements
+        .iter()
+        .map(|statement| {
+            let sql = statement.sql.as_str();
+            let kind = match kinds.get(sql) {
+                Some(kind) => *kind,
+                None => {
+                    let kind = crate::Connection::request_statement_kind(sql)?;
+                    kinds.insert(sql, kind);
+                    kind
+                }
+            };
+            prepare_statement(sql, kind, statement.params.clone(), read_only)
+        })
+        .collect()
+}
+
+/// `prepare_statements` for a request that is not used again, so its parameters
+/// are moved. The connection may know the statement texts already.
+pub(crate) fn take_statements<'a>(
+    connection: &crate::Connection,
+    statements: &'a mut [RequestStatement],
+    read_only: bool,
+) -> crate::Result<Vec<PreparedRequestStatement<'a>>> {
+    check_statement_count(statements.len())?;
+    statements
+        .iter_mut()
+        .map(|statement| {
+            let params = std::mem::take(&mut statement.params);
+            let kind = connection.known_statement_kind(&statement.sql)?;
+            prepare_statement(&statement.sql, kind, params, read_only)
+        })
+        .collect()
+}
+
+fn check_statement_count(count: usize) -> crate::Result<()> {
+    if count == 0 || count > MAX_REQUEST_STATEMENTS {
         return Err(crate::Error::Validation(
             "request requires 1..256 statements".into(),
         ));
     }
-    statements
-        .iter()
-        .map(|statement| {
-            let kind = crate::Connection::request_statement_kind(&statement.sql)?;
-            if read_only
-                && matches!(
-                    kind,
-                    crate::RequestStatementKind::Write | crate::RequestStatementKind::Schema
-                )
-            {
-                return Err(crate::Error::Unsupported(
-                    "fresh reads cannot execute writes or schema changes".into(),
-                ));
-            }
-            let params = statement
-                .params
-                .iter()
-                .map(|(key, value)| {
-                    crate::Value::from_portable_value(value.clone())
-                        .map_err(|error| match error {
-                            crate::Error::Encoding(error) => crate::Error::Validation(format!(
-                                "parameter {key} is not a portable value: {error}"
-                            )),
-                            error => error,
-                        })
-                        .map(|value| (key.clone(), value))
-                })
-                .collect::<crate::Result<_>>()?;
-            Ok(PreparedRequestStatement {
-                sql: &statement.sql,
-                params,
-                kind,
-            })
-        })
-        .collect()
+    Ok(())
+}
+
+fn prepare_statement(
+    sql: &str,
+    kind: crate::RequestStatementKind,
+    params: BTreeMap<String, Value>,
+    read_only: bool,
+) -> crate::Result<PreparedRequestStatement<'_>> {
+    if read_only
+        && matches!(
+            kind,
+            crate::RequestStatementKind::Write | crate::RequestStatementKind::Schema
+        )
+    {
+        return Err(crate::Error::Unsupported(
+            "fresh reads cannot execute writes or schema changes".into(),
+        ));
+    }
+    let params = params
+        .into_iter()
+        .map(
+            |(key, value)| match crate::Value::from_portable_value(value) {
+                Ok(value) => Ok((key, value)),
+                Err(crate::Error::Encoding(error)) => Err(crate::Error::Validation(format!(
+                    "parameter {key} is not a portable value: {error}"
+                ))),
+                Err(error) => Err(error),
+            },
+        )
+        .collect::<crate::Result<_>>()?;
+    Ok(PreparedRequestStatement { sql, params, kind })
 }

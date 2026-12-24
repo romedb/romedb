@@ -10,6 +10,10 @@ mod signals;
 mod sqlite;
 use romedb::{Database, ExecutionReport, Parameters, TransferFormat};
 use std::io::{self, BufRead, IsTerminal, Read, Write};
+
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn output(
     writer: &mut impl Write,
     report: ExecutionReport,
