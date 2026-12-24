@@ -672,11 +672,22 @@ restarts.
 ### Limits and closing
 
 Each adapter accepts 32 outstanding requests and 2 MiB of queued request bodies, and
-a process has 16 open file adapters by default. The request, result and work limits
-match the common contract. Calls time out after 20 seconds by default and accept a
-`timeoutMs` of 1 to 120,000. Opening also has a deadline. If opening expires, cleanup
-continues until the native startup returns. Filesystem work and native cleanup do
-not stop early.
+a process has 16 open file adapters by default. The request and result limits
+match the common contract. There is no fixed limit on the rows a request reads or
+changes, so a large table can be indexed, grouped and updated. Pass `workLimits` to
+limit one request. Calls time out after 20 seconds by default and accept a `timeoutMs`
+of 1 to 600,000. Give a long request more time:
+
+```js
+await db.writeAtomic([{ sql: 'CREATE INDEX p_created ON p(created)' }], { timeoutMs: 600_000 });
+```
+
+A write that times out is rolled back when the engine stops, and other requests wait for
+it until then. If its statements have finished, the timeout does not stop the commit: the
+write can still succeed, and `recover` tells you. The commit of a large index can take
+longer than its statement. Large writes and index builds need memory for the changed rows. Opening
+also has a deadline, of 1 to 120,000 ms. If opening expires, cleanup continues until the
+native startup returns. Filesystem work and native cleanup do not stop early.
 
 `close()` stops requests from that client and cancels its outstanding work. The last
 client runs the remaining worker queue, closes the native handle and waits for the

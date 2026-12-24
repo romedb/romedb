@@ -7,6 +7,7 @@ const MAX_RESPONSE = 524_288;
 const EARLIER_LIMITS = Object.freeze({ maxRequestBytes: 65_536, maxStatements: 32, maxRows: 1000, maxResultBytes: 262_144, maxResponseBytes: MAX_RESPONSE });
 const CLOUD_LIMITS = Object.freeze({ maxRequestBytes: 1_048_576, maxStatements: 256, maxRows: 10_000, maxResultBytes: 8_388_608, maxResponseBytes: 9_437_184, maxCommitBytes: 1_048_576, maxCommitRows: 100_000 });
 const REPORTED_LIMIT_CEILINGS = Object.freeze({ maxRequestBytes: 64 * 1024 * 1024, maxStatements: 4096, maxRows: 1_000_000, maxResultBytes: 64 * 1024 * 1024, maxResponseBytes: 128 * 1024 * 1024, maxCommitBytes: 4 * 1024 * 1024 * 1024, maxCommitRows: 1_000_000_000 });
+const CLOUD_WORK_CEILINGS = Object.freeze({ rowsRead: 1_000_000, rowMutations: 100_000, vmSteps: 10_000_000 });
 const COMMIT_LIMITS = Object.freeze(['maxCommitBytes', 'maxCommitRows']);
 const MAX_TIMEOUT_MS = 600_000;
 const MAX_ACTIVE_REQUESTS = 32;
@@ -113,7 +114,7 @@ class RemoteDatabase {
     if (options.ifSequence !== undefined) throw new TypeError('fresh reads do not accept ifSequence');
     const afterSequence = options.afterSequence ?? this.#sequence;
     checkSequence(afterSequence);
-    const workLimits = encodeWorkLimits(options.workLimits);
+    const workLimits = encodeWorkLimits(options.workLimits, this.#cloud);
     const queryVersion = this.#queryVersion();
     const body = JSON.stringify({ readVersion: 2, requestId: crypto.randomUUID(), afterSequence, statements: encodeStatements(statements, queryVersion, this.#limits.maxStatements), ...(workLimits === undefined ? {} : { workLimits }) });
     checkBodySize(body, this.#limits.maxRequestBytes);
@@ -137,7 +138,7 @@ class RemoteDatabase {
     }
     const requestId = options.requestId ?? crypto.randomUUID();
     if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(requestId)) throw new TypeError('requestId requires 1..80 letters, digits, underscores or hyphens');
-    const workLimits = encodeWorkLimits(options.workLimits);
+    const workLimits = encodeWorkLimits(options.workLimits, this.#cloud);
     const queryVersion = this.#queryVersion();
     const body = JSON.stringify({ requestId, afterSequence, ...(options.ifSequence === undefined ? {} : { ifSequence: options.ifSequence }), statements: encodeStatements(statements, queryVersion, this.#limits.maxStatements), ...(workLimits === undefined ? {} : { workLimits }) });
     checkBodySize(body, this.#limits.maxRequestBytes);
@@ -560,14 +561,15 @@ function requestLimits(reported, fallback) {
 }
 
 function sequence(value, reply = false) { return Number.isSafeInteger(value) && value >= 0 && value <= (reply ? MAX_SEQUENCE + 1 : MAX_SEQUENCE); }
-function encodeWorkLimits(value) {
+// An embedded database or a local service is run by its owner and has no ceilings; a
+// service that has them refuses the request.
+function encodeWorkLimits(value, cloud = false) {
   if (value === undefined) return undefined;
-  const ceilings = { rowsRead: 1_000_000, rowMutations: 100_000, vmSteps: 10_000_000 };
   if (!plainObject(value)) throw new TypeError('workLimits require an object');
   for (const [name, limit] of Object.entries(value)) {
-    if (!Object.hasOwn(ceilings, name) || !Number.isSafeInteger(limit) || limit < 0 || limit > ceilings[name]) throw new RangeError('workLimits require nonnegative integers within the service ceilings');
+    if (!Object.hasOwn(CLOUD_WORK_CEILINGS, name) || !Number.isSafeInteger(limit) || limit < 0 || (cloud && limit > CLOUD_WORK_CEILINGS[name])) throw new RangeError('workLimits require nonnegative integers within the service ceilings');
   }
-  return Object.fromEntries(Object.keys(ceilings).filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]));
+  return Object.fromEntries(Object.keys(CLOUD_WORK_CEILINGS).filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]));
 }
 function checkSequence(value) { if (!sequence(value)) throw new RangeError('sequence requires a nonnegative safe integer below Number.MAX_SAFE_INTEGER'); }
 const MAX_EXPORT_WAIT = 3 * 3600_000, EXPORT_POLL_MS = 2000, EXPORT_POLL_FAILURES = 10, CANCEL_MS = 10_000;

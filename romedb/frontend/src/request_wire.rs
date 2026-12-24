@@ -57,6 +57,8 @@ pub struct RequestEnvelope {
     pub work_limits: Option<RequestWorkLimits>,
     #[serde(skip)]
     pub result_limits: RequestResultLimits,
+    #[serde(skip)]
+    pub from_owner: bool,
 }
 
 #[derive(Deserialize)]
@@ -67,7 +69,7 @@ pub struct RequestStatement {
     pub params: BTreeMap<String, Value>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequestWorkLimits {
     #[serde(default, deserialize_with = "present")]
@@ -80,6 +82,19 @@ pub struct RequestWorkLimits {
 
 impl RequestEnvelope {
     pub fn parse(body: &str, read_only: bool) -> Result<Self> {
+        let request = Self::decode(body, read_only)?;
+        request.budget()?;
+        Ok(request)
+    }
+
+    /// A request whose budget is `RequestBudget::for_owner`.
+    pub fn parse_from_owner(body: &str, read_only: bool) -> Result<Self> {
+        let mut request = Self::decode(body, read_only)?;
+        request.from_owner = true;
+        Ok(request)
+    }
+
+    fn decode(body: &str, read_only: bool) -> Result<Self> {
         if body.len() > MAX_REQUEST_BYTES {
             return Err(Error::new("RDB_LIMIT", "request exceeds 8 MiB"));
         }
@@ -110,7 +125,6 @@ impl RequestEnvelope {
                 "reads require readVersion 2 without ifSequence; writes omit readVersion",
             ));
         }
-        request.budget()?;
         Ok(request)
     }
 
@@ -119,13 +133,17 @@ impl RequestEnvelope {
     }
 
     pub fn budget(&self) -> Result<crate::RequestBudget> {
-        let limits = self.work_limits.as_ref();
-        Ok(crate::RequestBudget::new(
-            limits.and_then(|v| v.rows_read).unwrap_or(1_000_000),
-            limits.and_then(|v| v.row_mutations).unwrap_or(100_000),
-            limits.and_then(|v| v.vm_steps).unwrap_or(10_000_000),
-        )?
-        .with_result_limits(self.result_limits))
+        let limits = self.work_limits.unwrap_or_default();
+        let budget = if self.from_owner {
+            crate::RequestBudget::for_owner(&limits)
+        } else {
+            crate::RequestBudget::new(
+                limits.rows_read.unwrap_or(1_000_000),
+                limits.row_mutations.unwrap_or(100_000),
+                limits.vm_steps.unwrap_or(10_000_000),
+            )?
+        };
+        Ok(budget.with_result_limits(self.result_limits))
     }
 }
 

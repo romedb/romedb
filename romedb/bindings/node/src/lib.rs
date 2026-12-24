@@ -219,7 +219,7 @@ impl NativeDatabase {
         };
         self.report(|connection| {
             connection
-                .execute_atomic_request(&body, &token)
+                .execute_atomic_owner_request(&body, &token)
                 .map(JsonText)
         })
     }
@@ -240,7 +240,7 @@ impl NativeDatabase {
             .map(|(body, key)| Ok((body, cancellation_token(key)?)))
             .collect::<napi::Result<Vec<_>>>()?;
         self.report(|connection| {
-            let outcomes = connection.execute_atomic_requests(&requests)?;
+            let outcomes = connection.execute_atomic_owner_requests(&requests)?;
             Ok(JsonText(match outcomes {
                 None => "null".into(),
                 Some(outcomes) => {

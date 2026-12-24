@@ -84,8 +84,8 @@ async function qualify(client) {
   ], { workLimits: { rowMutations: 1 } }), error => error.code === 'RDB_LIMIT' && error.outcome === 'rolled-back');
   await assert.rejects(client.writeAtomic([
     { sql: 'INSERT INTO fixture_rows VALUES(2,4)' },
-    { sql: 'SELECT hex(zeroblob(80000))' },
-    { sql: 'SELECT hex(zeroblob(80000))' },
+    { sql: 'SELECT hex(zeroblob(2200000))' },
+    { sql: 'SELECT hex(zeroblob(2200000))' },
   ]), error => error.code === 'RDB_LIMIT' && error.outcome === 'rolled-back');
   assert.deepEqual((await client.read([{ sql: 'SELECT id,n FROM fixture_rows' }])).results[0].rows, [[1n, 3n]]);
   {

@@ -22,6 +22,13 @@ impl CancellationToken {
             deadline: Some(deadline),
         }
     }
+    /// The same cancellation request with this deadline.
+    pub fn until(&self, deadline: std::time::Instant) -> Self {
+        Self {
+            cancelled: self.cancelled.clone(),
+            deadline: Some(deadline),
+        }
+    }
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
     }

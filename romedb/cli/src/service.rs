@@ -1,13 +1,13 @@
 use romedb_service::{
     directory::DirectoryService,
     http::{serve, serve_directory, Token},
-    DatabaseService,
+    DatabaseService, DEFAULT_REQUEST_TIMEOUT,
 };
-use std::{io::Write, path::PathBuf, process::ExitCode, sync::Arc};
+use std::{io::Write, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 
 pub fn run(args: Vec<String>) -> Result<ExitCode, Box<dyn std::error::Error>> {
     if args.len() == 1 && matches!(args[0].as_str(), "--help" | "-h") {
-        println!("Usage: romedb serve DATABASE [--port PORT] [--token-file PATH] [--create]\n       romedb serve --directory DIRECTORY [--port PORT] [--token-file PATH] [--create] [--max-open N]\n       romedb serve ... --daemon [--name NAME] | --remove-daemon | --check\nServe one MVCC database on 127.0.0.1 (default port 4321).\n--create exclusively creates a new MVCC file; ordinary startup never creates a file.\nExisting WAL files require explicit backup and migration before serving.\n--directory serves every DIRECTORY/ID.romedb file behind one token with RomeDB Cloud's\norganization routes; --create makes the directory if it is missing, and --max-open\n(default 32) bounds the databases kept open at once.\nFiles stored through the file API are kept in DATABASE.files/, or DIRECTORY/ID.files/\nwith --directory.\nThe token is stored in a private file and is never printed.\n--daemon runs the server as a systemd service that starts with the computer, and\nreturns when it answers. Without root it is a service of your user. With root it runs\nas the owner of the database folder. Repeat it to change the port. --remove-daemon\nstops and removes the service and keeps the database. --name replaces the service\nname, which comes from the file name.\n--check starts everything once, prints the addresses and stops.\nCtrl-C or SIGTERM stops admission, finishes active requests and closes the database.");
+        println!("Usage: romedb serve DATABASE [--port PORT] [--token-file PATH] [--create] [--timeout SECONDS]\n       romedb serve --directory DIRECTORY [--port PORT] [--token-file PATH] [--create] [--max-open N] [--timeout SECONDS]\n       romedb serve ... --daemon [--name NAME] | --remove-daemon | --check\nServe one MVCC database on 127.0.0.1 (default port 4321).\n--create exclusively creates a new MVCC file; ordinary startup never creates a file.\nExisting WAL files require explicit backup and migration before serving.\n--directory serves every DIRECTORY/ID.romedb file behind one token with RomeDB Cloud's\norganization routes; --create makes the directory if it is missing, and --max-open\n(default 32) bounds the databases kept open at once.\n--timeout is how long one request may wait and run (default 15, at most 600). Raise it to\nindex or scan a large table, and give the client the same timeoutMs.\nFiles stored through the file API are kept in DATABASE.files/, or DIRECTORY/ID.files/\nwith --directory.\nThe token is stored in a private file and is never printed.\n--daemon runs the server as a systemd service that starts with the computer, and\nreturns when it answers. Without root it is a service of your user. With root it runs\nas the owner of the database folder. Repeat it to change the port. --remove-daemon\nstops and removes the service and keeps the database. --name replaces the service\nname, which comes from the file name.\n--check starts everything once, prints the addresses and stops.\nCtrl-C or SIGTERM stops admission, finishes active requests and closes the database.");
         return Ok(ExitCode::SUCCESS);
     }
     let mut path = None;
@@ -19,6 +19,7 @@ pub fn run(args: Vec<String>) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut check = false;
     let mut daemon = None;
     let mut name = None;
+    let mut timeout = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -43,6 +44,16 @@ pub fn run(args: Vec<String>) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     return Err("--max-open must be between 1 and 1024".into());
                 }
                 max_open = Some(value);
+            }
+            "--timeout" if timeout.is_none() => {
+                let value = args
+                    .next()
+                    .ok_or("--timeout requires a number of seconds")?
+                    .parse::<u64>()?;
+                if !(1..=600).contains(&value) {
+                    return Err("--timeout must be between 1 and 600 seconds".into());
+                }
+                timeout = Some(Duration::from_secs(value));
             }
             "--port" if port.is_none() => {
                 let value = args
@@ -74,9 +85,10 @@ pub fn run(args: Vec<String>) -> Result<ExitCode, Box<dyn std::error::Error>> {
             return Err("--check does not go with --daemon or --remove-daemon".into());
         }
         return run_daemon(
-            install, path, directory, token_file, create, port, max_open, name,
+            install, path, directory, token_file, create, port, max_open, timeout, name,
         );
     }
+    let timeout = timeout.unwrap_or(DEFAULT_REQUEST_TIMEOUT);
     if let Some(directory) = directory {
         if path.is_some() {
             return Err("serve takes a database path or --directory, not both".into());
@@ -88,6 +100,7 @@ pub fn run(args: Vec<String>) -> Result<ExitCode, Box<dyn std::error::Error>> {
             port,
             max_open.unwrap_or(32),
             check,
+            timeout,
         );
     }
     if max_open.is_some() {
@@ -123,11 +136,14 @@ pub fn run(args: Vec<String>) -> Result<ExitCode, Box<dyn std::error::Error>> {
         let stop = stop_request(check)?;
         let listener = listen(port.unwrap_or(4321)).await?;
         let address = listener.local_addr()?;
-        let database = Arc::new(if create {
-            DatabaseService::create(&path)?
-        } else {
-            DatabaseService::open(&path)?
-        });
+        let database = Arc::new(
+            if create {
+                DatabaseService::create(&path)?
+            } else {
+                DatabaseService::open(&path)?
+            }
+            .with_request_timeout(timeout),
+        );
         let token = Token::load_or_create(&token_file)?;
         println!(
             "Database URL: http://{address}/v1/database\nToken file: {}",
@@ -149,6 +165,7 @@ fn run_daemon(
     create: bool,
     port: Option<u16>,
     max_open: Option<usize>,
+    timeout: Option<Duration>,
     name: Option<String>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     use crate::daemon::{self, Daemon};
@@ -173,6 +190,7 @@ fn run_daemon(
         port: port.unwrap_or(4321),
         token_file: token_file.map(std::path::absolute).transpose()?,
         max_open,
+        timeout: timeout.unwrap_or(DEFAULT_REQUEST_TIMEOUT),
         name,
     };
     if install {
@@ -193,6 +211,7 @@ fn run_daemon(
     _create: bool,
     _port: Option<u16>,
     _max_open: Option<usize>,
+    _timeout: Option<Duration>,
     _name: Option<String>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     Err("--daemon needs Linux with systemd".into())
@@ -205,13 +224,16 @@ fn run_directory(
     port: Option<u16>,
     max_open: usize,
     check: bool,
+    timeout: Duration,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let directory = if directory.is_absolute() {
         directory
     } else {
         std::env::current_dir()?.join(directory)
     };
-    let service = Arc::new(DirectoryService::open(&directory, create, max_open)?);
+    let service = Arc::new(
+        DirectoryService::open(&directory, create, max_open)?.with_request_timeout(timeout),
+    );
     let directory = directory.canonicalize()?;
     let token_file = match token_file {
         Some(path) if path.is_absolute() => path,

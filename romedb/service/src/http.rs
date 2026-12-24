@@ -1,7 +1,7 @@
 use crate::{
     directory::{valid_id, DirectoryService},
     files::{self, Content, FileError, FileResult, FileStore, Refusal},
-    private, DatabaseService, Error, FileDownload, Result,
+    private, DatabaseService, Error, FileDownload, Result, DEFAULT_REQUEST_TIMEOUT,
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Either, Full};
@@ -13,6 +13,7 @@ use hyper::{
     Method, Request, Response, StatusCode,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
+use romedb::CancellationToken;
 use sha2::{Digest, Sha256};
 use std::{
     convert::Infallible,
@@ -23,7 +24,7 @@ use std::{
     pin::Pin,
     sync::Arc,
     task::{Context as TaskContext, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     net::TcpListener,
@@ -1052,6 +1053,8 @@ async fn process(context: Context, request: Request<Incoming>) -> Result<Respons
         .clone()
         .try_acquire_owned()
         .map_err(|_| Error::new("RDB_BUSY", "service request capacity is full"))?;
+    let cancellation = CancellationToken::new();
+    let abandoned = StopWhenAbandoned::new(&cancellation);
     let operation = tokio::task::spawn_blocking(move || {
         let (body, _body_bytes) = body.unwrap_or_default();
         match (&context.target, &route) {
@@ -1073,11 +1076,11 @@ async fn process(context: Context, request: Request<Incoming>) -> Result<Respons
             }
             (Target::Database(database), Route::Read) => Ok((
                 StatusCode::OK,
-                database.read_with_result_limits(&body, result_limits)?,
+                database.read_until_cancelled(&body, result_limits, &cancellation)?,
             )),
             (Target::Database(database), Route::Query) => Ok((
                 StatusCode::OK,
-                database.query_with_result_limits(&body, result_limits)?,
+                database.query_until_cancelled(&body, result_limits, &cancellation)?,
             )),
             (Target::Directory(directory), Route::List) => {
                 Ok((StatusCode::OK, directory.list(&origin)?.to_string()))
@@ -1095,15 +1098,19 @@ async fn process(context: Context, request: Request<Incoming>) -> Result<Respons
             }
             (Target::Directory(directory), Route::DatabaseRead(id)) => Ok((
                 StatusCode::OK,
-                directory
-                    .database(&id)?
-                    .read_with_result_limits(&body, result_limits)?,
+                directory.database(&id)?.read_until_cancelled(
+                    &body,
+                    result_limits,
+                    &cancellation,
+                )?,
             )),
             (Target::Directory(directory), Route::DatabaseQuery(id)) => Ok((
                 StatusCode::OK,
-                directory
-                    .database(&id)?
-                    .query_with_result_limits(&body, result_limits)?,
+                directory.database(&id)?.query_until_cancelled(
+                    &body,
+                    result_limits,
+                    &cancellation,
+                )?,
             )),
             _ => Err(Error::new(
                 "RDB_NOT_FOUND",
@@ -1112,12 +1119,48 @@ async fn process(context: Context, request: Request<Incoming>) -> Result<Respons
         }
         .map(|(status, body)| Reply::Json(status, body))
     });
-    match operation
-        .await
-        .map_err(|_| Error::new("RDB_STORAGE", "database request task failed"))??
-    {
+    let reply = operation.await;
+    abandoned.finished();
+    match reply.map_err(|_| Error::new("RDB_STORAGE", "database request task failed"))?? {
         Reply::Json(status, body) => Ok(response(status, body)),
         Reply::File(download, permit) => Ok(file_response(download, permit)),
+    }
+}
+
+/// Cancels a request whose client is gone. The HTTP server drops the request's future when
+/// the connection closes. The request still gets the default time from its start, so that a
+/// short write commits and the client can recover its receipt.
+struct StopWhenAbandoned {
+    cancellation: Option<CancellationToken>,
+    allowed_until: Instant,
+}
+
+impl StopWhenAbandoned {
+    fn new(cancellation: &CancellationToken) -> Self {
+        Self {
+            cancellation: Some(cancellation.clone()),
+            allowed_until: Instant::now() + DEFAULT_REQUEST_TIMEOUT,
+        }
+    }
+
+    fn finished(mut self) {
+        self.cancellation = None;
+    }
+}
+
+impl Drop for StopWhenAbandoned {
+    fn drop(&mut self) {
+        let (Some(cancellation), Ok(runtime)) = (
+            self.cancellation.take(),
+            tokio::runtime::Handle::try_current(),
+        ) else {
+            return;
+        };
+        let allowed_until = self.allowed_until;
+        runtime.spawn(async move {
+            tokio::time::sleep_until(allowed_until.into()).await;
+            cancellation.cancel();
+        });
     }
 }
 

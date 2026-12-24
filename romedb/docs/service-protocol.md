@@ -65,6 +65,7 @@ unit that serves another database, or that this command did not write, is never 
 Before a unit is written, the server starts once with `--check` as the account of the
 service: it opens the port, the file and the token, prints the addresses and stops. If
 that or the start fails, the earlier service continues and no new one is left behind.
+The unit keeps `--timeout`, and systemd waits 45 seconds longer than it for a stop.
 `--remove-daemon` stops the service and deletes the unit. It keeps the database, its log
 and the token file. A service keeps running the old program after an update of the
 `romedb` command until it is restarted.
@@ -448,12 +449,12 @@ write unresolved; a client cannot manufacture receipt identity or rollback.
 | Database connections | 5: four admitted requests plus the publication connection | Hosted owner manages its connections |
 | HTTP connections | 64, with at most 36 database jobs | Hosted admission/quotas also apply |
 | Header/body read deadline | 5 seconds per phase | Hosted transport limits also apply |
-| Execution deadline | 15 seconds, cooperative engine cancellation | 15-second native process limit |
+| Execution deadline | 15 seconds, or 1 to 600 with `romedb serve --timeout`; cooperative engine cancellation | 15-second native process limit |
 | Client request timeout | 20 seconds, maximum configurable 600 seconds | Same client default |
 | Receipt retention | 64 positions | 64 positions |
-| Checked row reads per request | 1,000,000 | 1,000,000 |
-| Checked row mutations per request | 100,000 | 100,000 |
-| Checked VM steps per request | 10,000,000 | 10,000,000 |
+| Checked row reads per request | No fixed limit (1,000,000 in 0.2.36 and earlier) | 1,000,000 |
+| Checked row mutations per request | No fixed limit (100,000 in 0.2.36 and earlier) | 100,000 |
+| Checked VM steps per request | No fixed limit (10,000,000 in 0.2.36 and earlier) | 10,000,000 |
 | Frontend write buffer | 10,000 rows and 64 MiB per buffer | Existing hosted budgets also apply |
 
 The service reports the first five budgets in its details, under `limits`, as
@@ -476,8 +477,11 @@ A write receipt keeps its whole response, so a write that returns many rows also
 them in the database until 64 later writes replace its receipt.
 
 Reads and writes accept optional `workLimits` with nonnegative safe-integer
-`rowsRead`, `rowMutations` and `vmSteps`. These limits may reduce the defaults,
-never raise or disable them. Zero is a valid budget. Include them in the exact
+`rowsRead`, `rowMutations` and `vmSteps`. On RomeDB Cloud these limits may reduce the
+defaults, never raise or disable them. A local service and an embedded database are run
+by their owner, so they have no defaults: only the limits in the request apply, and the
+deadline and cancellation stop everything else. Their details report no `rowsRead`,
+`rowMutations` or `vmSteps`. Zero is a valid budget. Include them in the exact
 saved write body; changing a budget changes its recovery identity.
 
 Client timeout includes connection setup and response reading. Finite server budgets

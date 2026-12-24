@@ -742,3 +742,49 @@ fn a_waiting_schema_change_runs_before_later_writes() {
         "0"
     );
 }
+
+#[test]
+fn a_local_service_has_no_work_ceilings_and_keeps_its_deadline() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("app.romedb");
+    let service = DatabaseService::create(&path).unwrap();
+    let limits = service.info().unwrap()["limits"].clone();
+    assert_eq!(limits["executionTimeoutMs"], 15_000);
+    for name in ["rowsRead", "rowMutations", "vmSteps"] {
+        assert!(limits[name].is_null(), "{limits}");
+    }
+    let service = service.with_request_timeout(Duration::from_secs(300));
+    assert_eq!(
+        service.info().unwrap()["limits"]["executionTimeoutMs"],
+        300_000
+    );
+    let count = |rows: u64, work_limits: Value| {
+        let mut body: Value = serde_json::from_str(&request("count", 0, &[&format!(
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<{rows}) SELECT count(*) FROM n"
+        )]))
+        .unwrap();
+        body["readVersion"] = json!(2);
+        body["workLimits"] = work_limits;
+        body.to_string()
+    };
+    let reply: Value =
+        serde_json::from_str(&service.read(&count(1_000_001, json!({}))).unwrap()).unwrap();
+    assert!(reply["executionWork"]["vmSteps"].as_u64().unwrap() > 10_000_000);
+    assert_eq!(
+        service
+            .read(&count(1_000_001, json!({"vmSteps":1000})))
+            .unwrap_err()
+            .code,
+        "RDB_LIMIT"
+    );
+    let service = service.with_request_timeout(Duration::from_millis(50));
+    let started = Instant::now();
+    assert_eq!(
+        service
+            .read(&count(1_000_000_000, json!({})))
+            .unwrap_err()
+            .code,
+        "RDB_CANCELLED"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+}

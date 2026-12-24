@@ -2,6 +2,7 @@
 //!
 //! A normal user gets a user service. Root gets a system service that runs as the owner
 //! of the database folder, never as root.
+use romedb_service::DEFAULT_REQUEST_TIMEOUT;
 use std::{
     ffi::OsStr,
     net::{Ipv4Addr, TcpStream},
@@ -21,6 +22,7 @@ pub struct Daemon {
     pub port: u16,
     pub token_file: Option<PathBuf>,
     pub max_open: Option<usize>,
+    pub timeout: Duration,
     pub name: Option<String>,
 }
 
@@ -277,6 +279,9 @@ fn serve_args(daemon: &Daemon) -> Result<Vec<String>> {
     if let Some(count) = daemon.max_open {
         args.extend(["--max-open".to_owned(), count.to_string()]);
     }
+    if daemon.timeout != DEFAULT_REQUEST_TIMEOUT {
+        args.extend(["--timeout".to_owned(), daemon.timeout.as_secs().to_string()]);
+    }
     Ok(args)
 }
 
@@ -299,8 +304,9 @@ fn unit_text(daemon: &Daemon, executable: &Path, owner: Option<(u32, u32)>) -> R
         "default.target"
     };
     Ok(format!(
-        "{MARK}{target}\n[Unit]\nDescription=RomeDB {}\n\n[Service]\nExecStart={start}\n{account}NoNewPrivileges=true\nRestart=on-failure\nRestartSec=2\nTimeoutStopSec=60\n\n[Install]\nWantedBy={wanted_by}\n",
+        "{MARK}{target}\n[Unit]\nDescription=RomeDB {}\n\n[Service]\nExecStart={start}\n{account}NoNewPrivileges=true\nRestart=on-failure\nRestartSec=2\nTimeoutStopSec={}\n\n[Install]\nWantedBy={wanted_by}\n",
         target.replace('%', "%%"),
+        daemon.timeout.as_secs() + 45,
     ))
 }
 
@@ -383,6 +389,7 @@ mod tests {
             port: 4321,
             token_file: None,
             max_open: None,
+            timeout: DEFAULT_REQUEST_TIMEOUT,
             name: None,
         }
     }
@@ -401,6 +408,17 @@ mod tests {
         assert!(text.contains("WantedBy=default.target"));
         assert!(!text.contains("User="));
         assert!(unit_text(&daemon("/srv/a\nUser=root"), Path::new("/opt/romedb"), None).is_err());
+    }
+
+    #[test]
+    fn a_longer_request_timeout_is_kept_and_a_stop_waits_for_it() {
+        let mut daemon = daemon("/srv/a.romedb");
+        let unit = |daemon: &Daemon| unit_text(daemon, Path::new("/opt/romedb"), None).unwrap();
+        assert!(unit(&daemon).contains("TimeoutStopSec=60\n"));
+        assert!(!unit(&daemon).contains("--timeout"));
+        daemon.timeout = Duration::from_secs(600);
+        assert!(unit(&daemon).contains("\"--port\" \"4321\" \"--timeout\" \"600\"\n"));
+        assert!(unit(&daemon).contains("TimeoutStopSec=645\n"));
     }
 
     #[test]

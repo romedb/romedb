@@ -154,6 +154,24 @@ test('embedded constraints, work limits and result limits restore the whole batc
   assert.deepEqual((await db.read([{ sql: 'SELECT n FROM data' }])).results[0].rows, [[1n]]);
 });
 
+test('an embedded database indexes, groups and updates more rows than the hosted ceilings allow', async t => {
+  const { file } = await fixture(t);
+  const db = await openEmbedded({ path: file, create: true, timeoutMs: 120000 });
+  t.after(() => db.close());
+  await db.writeAtomic([{ sql: 'CREATE TABLE p(id INTEGER PRIMARY KEY, created INTEGER NOT NULL)' }]);
+  await db.writeAtomic([{ sql: 'WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v<120000) INSERT INTO p SELECT v,(v*7919)%120011 FROM n' }]);
+  await db.writeAtomic([{ sql: 'UPDATE p SET created=created+1' }]);
+  await assert.rejects(db.writeAtomic([{ sql: 'CREATE INDEX p_created ON p(created)' }], { workLimits: { vmSteps: 10000 } }), error => error.code === 'RDB_LIMIT' && error.outcome === 'rolled-back');
+  await assert.rejects(db.writeAtomic([{ sql: 'CREATE INDEX p_created ON p(created)' }], { timeoutMs: 20 }), error => error.code === 'RDB_CANCELLED');
+  await db.writeAtomic([{ sql: 'CREATE INDEX p_created ON p(created)' }]);
+  const counted = await db.read([{ sql: 'SELECT count(*) FROM (SELECT created FROM p INDEXED BY p_created GROUP BY created)' }]);
+  assert.equal(counted.results[0].rows[0][0], 120000n);
+  const long = await db.read([{ sql: 'WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v<1000001) SELECT count(*) FROM n' }]);
+  assert.ok(long.executionWork.vmSteps > 10_000_000);
+  const { limits } = await db.info();
+  for (const name of ['rowsRead', 'rowMutations', 'vmSteps']) assert.equal(limits[name], undefined);
+});
+
 test('embedded cancellation retains a recoverable request and releases the worker on close', async t => {
   const { file } = await fixture(t);
   const db = await openEmbedded({ path: file, create: true });

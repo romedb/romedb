@@ -10,7 +10,7 @@ use std::{
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 const MANIFEST: &str = "romedb-directory.json";
@@ -25,6 +25,7 @@ pub struct DirectoryService {
     state: Mutex<State>,
     /// Signs the part and download URLs of every database until the server stops.
     file_key: [u8; 32],
+    request_timeout: Duration,
     _lock: File,
 }
 
@@ -131,8 +132,15 @@ impl DirectoryService {
                 stores: HashMap::new(),
             }),
             file_key: files::signing_key()?,
+            request_timeout: crate::DEFAULT_REQUEST_TIMEOUT,
             _lock: lock,
         })
+    }
+
+    /// How long one request to a database may wait and run before it is cancelled.
+    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = timeout;
+        self
     }
 
     pub fn organization_id(&self) -> &str {
@@ -184,7 +192,10 @@ impl DirectoryService {
             self.close_least_recent(&mut state)?;
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let service = Arc::new(DatabaseService::create_with_id(&self.path(&id), &id)?);
+        let service = Arc::new(
+            DatabaseService::create_with_id(&self.path(&id), &id)?
+                .with_request_timeout(self.request_timeout),
+        );
         let entry = Entry {
             id: id.clone(),
             name: request.name,
@@ -378,7 +389,10 @@ impl DirectoryService {
         if state.open.len() >= self.max_open {
             self.close_least_recent(&mut state)?;
         }
-        let service = Arc::new(DatabaseService::open_with_id(&self.path(id), id)?);
+        let service = Arc::new(
+            DatabaseService::open_with_id(&self.path(id), id)?
+                .with_request_timeout(self.request_timeout),
+        );
         state.open.insert(
             id.to_owned(),
             OpenDatabase {
