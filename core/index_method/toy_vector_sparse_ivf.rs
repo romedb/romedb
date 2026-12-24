@@ -486,7 +486,7 @@ impl IndexMethodCursor for VectorSparseInvertedIndexMethodCursor {
 
     fn on_transaction_rolled_back(&mut self, _context: &IndexMethodContext) {}
 
-    fn on_savepoint_rolled_back(&mut self, _context: &IndexMethodContext) {}
+    fn on_savepoint_rolled_back(&mut self, _context: &IndexMethodContext, _opened_at: u64) {}
 
     fn close(&mut self, _context: &IndexMethodContext) {
         self.inverted_index_cursor = None;

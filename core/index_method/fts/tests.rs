@@ -206,7 +206,11 @@ fn build_and_load_segment(
         let mut doc = TantivyDocument::default();
         doc.add_i64(attachment.rowid_field, *rowid);
         doc.add_text(attachment.text_fields[0].1, *text);
-        cursor_docs.push(BufferedDoc { rowid: *rowid, doc });
+        cursor_docs.push(BufferedDoc {
+            rowid: *rowid,
+            text_bytes: 0,
+            doc,
+        });
     }
     let mut cursor = FtsCursor::new(attachment);
     cursor.doc_buffer = cursor_docs;
@@ -903,6 +907,71 @@ mod allocation_failures {
 
         unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
             unsafe { Global.deallocate(ptr, layout) }
+        }
+    }
+}
+
+const KIB: u64 = 1 << 10;
+
+fn sizes(groups: &[(usize, u64)]) -> Vec<u64> {
+    groups
+        .iter()
+        .flat_map(|(count, bytes)| std::iter::repeat_n(*bytes, *count))
+        .collect()
+}
+
+#[test]
+fn merge_takes_only_the_smallest_layer_when_that_leaves_room() {
+    let segments = sizes(&[(13, 2 * KIB), (20, 300 * KIB)]);
+    assert_eq!(clean_segments_to_merge(&segments, 0, 32), 13);
+    assert_eq!(clean_segments_to_merge(&sizes(&[(1, KIB)]), 0, 32), 0);
+}
+
+#[test]
+fn merge_takes_larger_segments_when_they_nearly_fill_the_limit() {
+    let segments = sizes(&[(5, 2 * KIB), (28, 300 * KIB)]);
+    let count = clean_segments_to_merge(&segments, 0, 32);
+    assert_eq!(count, 18);
+    assert_eq!(segments.len() - count + 1, 16);
+
+    let one_per_layer = sizes(&[(1, 2 * KIB), (1, 300 * KIB), (31, 2 << 30)]);
+    assert_eq!(clean_segments_to_merge(&one_per_layer, 0, 32), 2);
+}
+
+#[test]
+fn merge_never_takes_a_segment_past_the_last_layer() {
+    let segments = sizes(&[(2, 2 * KIB), (31, 2 << 30)]);
+    assert_eq!(clean_segments_to_merge(&segments, 0, 32), 2);
+    let segments = sizes(&[(1, 2 * KIB), (32, 2 << 30)]);
+    assert_eq!(clean_segments_to_merge(&segments, 0, 32), 0);
+}
+
+#[test]
+fn single_inserts_never_merge_more_often_than_every_ninth_time() {
+    const INSERTS: usize = 2_000;
+    for large_bytes in [150 * KIB, 300 * KIB, 5 * KIB * KIB, 200 * KIB * KIB] {
+        for large in 0..=32 {
+            let mut segments = sizes(&[(large, large_bytes)]);
+            let mut merges = 0;
+            let mut last_merge = None;
+            for insert in 0..INSERTS {
+                segments.insert(0, 2 * KIB);
+                segments.sort_unstable();
+                if segments.len() <= 32 {
+                    continue;
+                }
+                let count = clean_segments_to_merge(&segments, 0, 32);
+                let merged = segments.drain(..count).sum();
+                segments.push(merged);
+                merges += 1;
+                if let Some(last_merge) = last_merge.replace(insert) {
+                    assert!(
+                        insert - last_merge >= 9,
+                        "{large} segments of {large_bytes} bytes, insert {insert}"
+                    );
+                }
+            }
+            assert!(merges <= INSERTS / 9 + 1);
         }
     }
 }

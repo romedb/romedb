@@ -92,7 +92,7 @@ macro_rules! inject_transition_failure {
                 yield_context.selection_key,
                 $point,
             ) {
-                return Err(err);
+                return Err(err.into());
             }
         }
     }};
