@@ -579,19 +579,70 @@ test('a caller that waits for each read gets no extra workers, and reads sent to
   assert.equal((await db.info()).limits.activeRequests, 4);
 });
 
-test('a slow read or write does not hold up other reads', async t => {
+test('a slow read does not hold up other reads, and a slow write holds up only the reads sent after it', async t => {
   const { db } = await withReaders(t);
+  const n = async () => (await db.read([{ sql: 'SELECT n FROM data' }])).results[0].rows[0][0];
   await db.writeAtomic([{ sql: 'CREATE TABLE data (n INTEGER)' }, { sql: 'INSERT INTO data VALUES (1)' }]);
-  for (const slow of [() => db.read(SLOW_READ), () => db.writeAtomic([{ sql: 'UPDATE data SET n = 2' }, ...SLOW_READ])]) {
-    let finished = false;
-    const pending = slow().then(() => { finished = true; });
-    const before = db.sequence;
-    const reply = await db.read([{ sql: 'SELECT n FROM data' }]);
-    assert.equal(finished, false);
-    assert.deepEqual([reply.results[0].rows[0][0], reply.sequence], [1n, before]);
-    await pending;
+  let finished = false;
+  const slowRead = db.read(SLOW_READ).then(() => { finished = true; });
+  assert.equal(await n(), 1n);
+  assert.equal(finished, false);
+  await slowRead;
+  finished = false;
+  const before = n();
+  const slowWrite = db.writeAtomic([{ sql: 'UPDATE data SET n = 2' }, ...SLOW_READ]).then(() => { finished = true; });
+  const after = n();
+  assert.equal(await before, 1n);
+  assert.equal(finished, false);
+  assert.equal(await after, 2n);
+  assert.equal(finished, true);
+  await slowWrite;
+});
+
+test('every request sees the writes sent before it without awaiting them', async t => {
+  const { db, file, directory } = await withReaders(t);
+  const other = await openEmbedded({ path: file });
+  t.after(() => other.close());
+  await db.writeAtomic([{ sql: 'CREATE TABLE data (n INTEGER)' }]);
+  const insert = () => db.writeAtomic([{ sql: 'INSERT INTO data VALUES (1)' }]);
+  const count = async client => Number((await client.read([{ sql: 'SELECT count(*) FROM data' }])).results[0].rows[0][0]);
+  let writes = 0, missed = 0;
+  for (let round = 0; round < 300; round++) {
+    const sent = [count(db), insert(), count(db), insert(), count(db), count(other)];
+    const [, , one, , two, three] = await Promise.all(sent);
+    writes += 2;
+    if (one < writes - 1 || two < writes || three < writes) missed++;
   }
-  assert.equal((await db.read([{ sql: 'SELECT n FROM data' }])).results[0].rows[0][0], 2n);
+  assert.equal(missed, 0);
+  const info = [insert(), db.info()];
+  assert.equal((await info[1]).sequence, writes + 2);
+  const copy = path.join(directory, 'copy.romedb');
+  const exported = [insert(), db.exportFile(copy)];
+  assert.equal((await exported[1]).sequence, writes + 3);
+  await Promise.all([...info, ...exported]);
+});
+
+test('a read runs after an earlier write that fails, and gives its own result', async t => {
+  const { db } = await withReaders(t);
+  await db.writeAtomic([{ sql: 'CREATE TABLE data (n INTEGER PRIMARY KEY)' }, { sql: 'INSERT INTO data VALUES (1)' }]);
+  const count = async options => (await db.read([{ sql: 'SELECT count(*) FROM data' }], options)).results[0].rows[0][0];
+  const failing = db.writeAtomic([{ sql: 'INSERT INTO data VALUES (2)' }, { sql: 'INSERT INTO data VALUES (1)' }]).catch(error => error);
+  const good = db.writeAtomic([{ sql: 'INSERT INTO data VALUES (3)' }]);
+  assert.equal(await count(), 2n);
+  assert.deepEqual([(await failing).code, (await failing).outcome], ['RDB_CONSTRAINT', 'rolled-back']);
+  await good;
+
+  const controller = new AbortController();
+  const cancelled = db.writeAtomic([...SLOW_READ, { sql: 'INSERT INTO data VALUES (4)' }], { signal: controller.signal }).catch(error => error);
+  const read = count();
+  controller.abort();
+  assert.equal((await cancelled).code, 'RDB_CANCELLED');
+  assert.equal(await read, 2n);
+
+  const write = db.writeAtomic(SLOW_READ);
+  assert.equal((await count({ timeoutMs: 20 }).catch(error => error)).code, 'RDB_CANCELLED');
+  await write;
+  assert.equal(await count(), 2n);
 });
 
 test('reads beside writes report the sequence of their snapshot and see every write before afterSequence', async t => {

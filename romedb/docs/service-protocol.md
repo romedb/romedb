@@ -231,11 +231,10 @@ sends one request at a time uses only the first worker. The rules for reads are:
 
 - `sequence` is the last write in the snapshot of the read. No commit is published while
   a snapshot starts, so the two always match.
-- A read contains every write up to its `afterSequence`. If one of those writes still
-  waits in the queue, the read runs after it.
-- A read does not wait for a write that is not confirmed yet and that `afterSequence`
-  does not name. Before, all requests ran in the order they were sent. Await the write,
-  or pass its sequence, to read its result.
+- A read contains every write that was sent before it on the same open file, awaited or
+  not. It waits until each of those writes has succeeded or failed, and then gives its own
+  result. A write that is sent after a read does not hold up that read.
+- A read contains every write up to its `afterSequence`.
 - A schema change waits for the running reads, and later reads wait for it. So does one
   write when the MVCC log has reached 16 MiB, because the engine can merge the log only
   while no read runs. The timeout of the waiting write does not end this wait, so one

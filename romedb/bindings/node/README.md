@@ -670,14 +670,14 @@ Each extra worker has its own page cache and index readers. On Linux, with
 50,000 articles, one used about 25 MB after many reads by ID, and about 80 MB
 after many text and vector searches.
 
-A read contains every write that was confirmed before you sent it. It does not wait for
-a write that you have not awaited:
+A read contains every write that you sent before it, also one that you have not awaited.
+It waits until those writes have succeeded or failed, so a slow write holds up the reads
+sent after it. A slow read does not hold up other reads:
 
 ```js
 const write = rql.writeAtomic([{ sql: 'INSERT INTO notes {n: 1}' }]);
-await rql.read([{ sql: 'SELECT count() FROM notes' }]); // may not contain the note
-await write;
 await rql.read([{ sql: 'SELECT count() FROM notes' }]); // contains the note
+await write;
 ```
 
 The `sequence` of a result is the last write in the snapshot that was read.

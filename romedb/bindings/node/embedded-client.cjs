@@ -170,6 +170,7 @@ class EmbeddedDatabase {
 
 // One worker writes the file and answers a caller that is alone. Reads that would wait for
 // it run on readers: workers with a connection of their own to the database it opened.
+// Requests keep the order they were sent in: a read first waits for the writes before it.
 const MOST_READERS = 3;
 const READER_IDLE_MS = 30_000;
 
@@ -214,8 +215,9 @@ class Session {
         // An export settles when the worker reports it, so a late cancellation cannot hide a finished file.
         if (operation !== 'export') reject(new common.ClientError('RDB_CANCELLED', operation === 'write' ? 'Write was not confirmed; recover the saved request' : 'Embedded request cancelled', operation === 'write' ? 'unknown' : 'read-failed'));
       });
-      this.#pending.set(id, { resolve, reject, token, listener, bytes, operation, body }); this.#bytes += bytes;
-      this.#send(id, operation === 'read' ? this.#workerForRead() : this.#writer);
+      this.#pending.set(id, { resolve, reject, token, listener, bytes, operation, body, readsAfter: [] }); this.#bytes += bytes;
+      if (operation === 'read') this.#sendRead(id);
+      else this.#send(id, this.#writer);
     });
   }
   async close() {
@@ -243,6 +245,12 @@ class Session {
     });
     return worker;
   }
+  #sendRead(id) {
+    let write;
+    for (const [earlier, pending] of this.#pending) if (earlier < id && pending.operation === 'write') write = pending;
+    if (write) write.readsAfter.push(id);
+    else this.#send(id, this.#workerForRead());
+  }
   #send(id, worker) {
     const pending = this.#pending.get(id);
     this.#leave(pending);
@@ -260,6 +268,7 @@ class Session {
     this.#leave(pending);
     pending.listener?.[Symbol.dispose]();
     native.releaseCancellationToken(pending.token);
+    if (!this.#failure) for (const read of pending.readsAfter) if (this.#pending.has(read)) this.#sendRead(read);
     return pending;
   }
   #leave({ worker, operation }) {
@@ -270,7 +279,7 @@ class Session {
   }
   #workerForRead() {
     const writer = this.#writer;
-    if (writer.requests === 0) return writer;
+    if (writer.requests === 0 || this.closing) return writer;
     const readers = [...this.#readers].filter(reader => reader.ready && !reader.stopping);
     const idle = readers.find(reader => reader.requests === 0);
     if (idle) return idle;
