@@ -13,6 +13,7 @@ use turso_core::Statement;
 /// More distinct texts than one request normally uses. Reaching it starts over.
 const MOST_STATEMENTS: usize = 64;
 const MOST_COLLECTIONS: usize = 64;
+const MOST_ENDPOINTS: usize = 4096;
 
 /// Statements are kept only until the outermost scope ends. A rollback can undo
 /// a schema change and return the schema version to an earlier number, so the
@@ -26,6 +27,9 @@ struct Kept {
     statements: HashMap<String, Statement>,
     collections: HashMap<String, Arc<Collection>>,
     collection_names: Option<Arc<HashSet<String>>>,
+    /// Encoded node ids that this transaction already checked and wrote again
+    /// for an edge. No statement has deleted a row since.
+    endpoints: HashSet<Vec<u8>>,
 }
 
 impl Connection {
@@ -38,6 +42,8 @@ impl Connection {
     ) -> Result<T> {
         if changes_catalog(sql) {
             self.kept_statements.clear();
+        } else if starts_with_any(sql, &["DELETE"]) {
+            self.kept_statements.forget_endpoints();
         }
         let mut statement = match self.kept_statements.take(sql) {
             Some(statement) => {
@@ -117,6 +123,25 @@ impl KeptStatements {
         if kept.open_scopes > 0 {
             kept.collection_names = Some(names.clone());
         }
+    }
+
+    pub(crate) fn has_endpoint(&self, id: &[u8]) -> bool {
+        self.lock().endpoints.contains(id)
+    }
+
+    pub(crate) fn keep_endpoint(&self, id: Vec<u8>) {
+        let mut kept = self.lock();
+        if kept.open_scopes == 0 {
+            return;
+        }
+        if kept.endpoints.len() >= MOST_ENDPOINTS {
+            kept.endpoints.clear();
+        }
+        kept.endpoints.insert(id);
+    }
+
+    fn forget_endpoints(&self) {
+        self.lock().endpoints.clear();
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Kept> {

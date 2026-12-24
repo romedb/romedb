@@ -220,29 +220,30 @@ impl Connection {
             (crate::Key::String(key), false) => text(key),
             _ => return Ok(None),
         };
-        let mut statement = self.prepare(format!(
+        let sql = format!(
             "SELECT * FROM main.{} WHERE {} = ?1 AND typeof({}) = '{}'",
             quote(&table.name),
             quote(&table.key),
             quote(&table.key),
             if table.integer { "integer" } else { "text" }
-        ))?;
-        statement.bind_at(std::num::NonZeroUsize::MIN, key)?;
-        let names = (0..statement.num_columns())
-            .map(|i| statement.get_column_name(i).into_owned())
-            .collect::<Vec<_>>();
-        let mut found = None;
-        crate::links::visit_target_rows(self, &mut statement, |row| {
-            found = Some(
-                names
-                    .iter()
-                    .cloned()
-                    .zip(row.into_iter().map(crate::from_engine))
-                    .collect::<Document>(),
-            );
-            Ok(())
-        })?;
-        Ok(found)
+        );
+        self.with_kept_statement(&sql, &[key], |statement| {
+            let names = (0..statement.num_columns())
+                .map(|i| statement.get_column_name(i).into_owned())
+                .collect::<Vec<_>>();
+            let mut found = None;
+            crate::links::visit_target_rows(self, statement, |row| {
+                found = Some(
+                    names
+                        .iter()
+                        .cloned()
+                        .zip(row.into_iter().map(crate::from_engine))
+                        .collect::<Document>(),
+                );
+                Ok(())
+            })?;
+            Ok(found)
+        })
     }
 
     /// Edge tables that name this relational table as an endpoint.
@@ -429,7 +430,11 @@ impl Connection {
             let Value::Record(record) = &doc[field] else {
                 unreachable!("normalized endpoint");
             };
+            // An encoded record id names its collection.
             let encoded = Value::Record(record.clone()).encode()?;
+            if self.kept_statements.has_endpoint(&encoded) {
+                continue;
+            }
             let node = match self.graph_node(table)? {
                 Node::Collection(node) => node,
                 Node::Table(node) => {
@@ -443,19 +448,19 @@ impl Connection {
                     continue;
                 }
             };
-            let encoded = EngineValue::Blob(encoded);
+            let id = EngineValue::Blob(encoded.clone());
             let exists = if self.engine.mvcc_enabled() {
                 self.run_customer(
                     &format!(
                         "UPDATE {} SET doc = doc WHERE id = ?1 RETURNING 1",
                         quote(&node.storage)
                     ),
-                    &[encoded],
+                    &[id],
                 )?
             } else {
                 self.run_customer(
                     &format!("SELECT 1 FROM {} WHERE id = ?1", quote(&node.storage)),
-                    &[encoded],
+                    &[id],
                 )?
             };
             if exists.is_empty() {
@@ -465,6 +470,7 @@ impl Connection {
                     display(record)
                 )));
             }
+            self.kept_statements.keep_endpoint(encoded);
         }
         Ok(())
     }

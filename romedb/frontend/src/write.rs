@@ -353,13 +353,16 @@ impl Connection {
                 }
                 let mut native_sql = None;
                 let mut plain = false;
+                let mut object_insert = None;
                 let valid = match romeql_parser::parse(sql)? {
-                    Statement::Insert { .. }
-                    | Statement::MutateDocument { .. }
+                    statement @ (Statement::Insert { .. } | Statement::Relate { .. }) => {
+                        object_insert = Some(statement);
+                        true
+                    }
+                    Statement::MutateDocument { .. }
                     | Statement::Upsert { .. }
                     | Statement::Patch { .. }
                     | Statement::PatchWhere { .. }
-                    | Statement::Relate { .. }
                     | Statement::Delete { .. } => true,
                     Statement::Sql(sql) => {
                         let normalized = crate::update::normalize(&sql)?;
@@ -384,7 +387,10 @@ impl Connection {
                     return Err(unsupported("write result limits require one data write"));
                 }
                 self.atomic(|| {
-                    let result = if let Some(sql) = &native_sql {
+                    let result = if let Some(statement) = object_insert {
+                        self.reset_spatial_counters();
+                        self.insert_object_in_savepoint(statement, params, Some(limits))?
+                    } else if let Some(sql) = &native_sql {
                         if let Some(result) =
                             self.collection_write_with_limits(sql, params, Some(limits))?
                         {

@@ -78,7 +78,8 @@ impl Connection {
             return Ok(kind);
         }
         let kind = Self::request_statement_kind(sql)?;
-        self.known_texts.update(sql, |facts| facts.kind = Some(kind));
+        self.known_texts
+            .update(sql, |facts| facts.kind = Some(kind));
         Ok(kind)
     }
 
@@ -123,7 +124,9 @@ impl Connection {
                 }
                 None => self.prepare(sql)?,
             };
-            let result = self.run_native(&mut statement, params, Some(limits))?.result;
+            let result = self
+                .run_native(&mut statement, params, Some(limits))?
+                .result;
             self.kept_statements.keep(sql, statement);
             Ok(Some(result))
         })

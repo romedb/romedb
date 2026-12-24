@@ -1318,28 +1318,67 @@ impl Connection {
     pub fn insert(&self, table: &str, doc: Document) -> Result<Document> {
         self.insert_with_replace(table, doc, false)
     }
-    fn insert_with_replace(
+    fn insert_with_replace(&self, table: &str, doc: Document, replace: bool) -> Result<Document> {
+        self.atomic(|| self.insert_in_savepoint(table, doc, replace))
+    }
+    /// The caller owns a savepoint and rolls it back on any error.
+    fn insert_in_savepoint(
         &self,
         table: &str,
         mut doc: Document,
         replace: bool,
     ) -> Result<Document> {
-        self.atomic(|| {
-            let c = self.collection_for_write(table)?;
-            self.prepare_insert_document(&c, &mut doc)?;
-            if replace {
-                if let Some(Value::Record(record)) = doc.get("id") {
-                    if let Some(previous) = self.get_in(&c, record)? {
-                        field_rules::readonly(&c, &previous, &doc)?;
-                        self.graph_check_edge_update(&c, &doc)?;
-                        self.delete_document(&c, &previous)?;
-                    }
+        let c = self.collection_for_write(table)?;
+        self.prepare_insert_document(&c, &mut doc)?;
+        if replace {
+            if let Some(Value::Record(record)) = doc.get("id") {
+                if let Some(previous) = self.get_in(&c, record)? {
+                    field_rules::readonly(&c, &previous, &doc)?;
+                    self.graph_check_edge_update(&c, &doc)?;
+                    self.delete_document(&c, &previous)?;
                 }
-                self.delete_unique_conflicts(&c, &doc)?;
             }
-            self.store_insert_document(&c, &doc)?;
-            Ok(doc)
-        })
+            self.delete_unique_conflicts(&c, &doc)?;
+        }
+        self.store_insert_document(&c, &doc)?;
+        Ok(doc)
+    }
+    /// `RELATE` and object `INSERT`. The caller owns a savepoint and rolls it
+    /// back on any error, so a batch opens one savepoint for each statement.
+    pub(crate) fn insert_object_in_savepoint(
+        &self,
+        statement: romeql_parser::Statement,
+        params: &Parameters,
+        limits: Option<ResultLimits>,
+    ) -> Result<QueryResult> {
+        use romeql_parser::Statement;
+        let (table, document, returning) = match statement {
+            Statement::Relate {
+                source,
+                edge,
+                id,
+                target,
+                value,
+                returning,
+            } => {
+                let document = self.relate_document(source, &edge, id, target, value, params)?;
+                (edge, document, returning)
+            }
+            Statement::Insert {
+                table,
+                value,
+                returning,
+            } => {
+                let Value::Object(document) = self.evaluate(value, params, None)? else {
+                    return Err(Error::Validation("expected a typed document object".into()));
+                };
+                (table, document, returning)
+            }
+            _ => return Err(Error::Storage("expected an object insert".into())),
+        };
+        let document = self.insert_in_savepoint(&table, document, false)?;
+        let snapshot = mutation_result::Snapshot::after(document, None);
+        self.object_returning(&table, returning, vec![snapshot], params, limits)
     }
     /// Insert into a collection whose metadata the caller already read, inside
     /// a savepoint the caller owns and rolls back on any error.
@@ -1937,27 +1976,9 @@ impl Connection {
                 self.create_edge_table(&name, &source, &target, cascade, if_not_exists)?;
                 Ok(QueryResult::command(0))
             }
-            Statement::Relate {
-                source,
-                edge,
-                id,
-                target,
-                value,
-                returning,
-            } => self.atomic(|| {
-                let doc = self.relate_document(source, &edge, id, target, value, params)?;
-                let doc = mutation_result::Snapshot::after(self.insert(&edge, doc)?, None);
-                self.object_returning(&edge, returning, vec![doc], params, limits)
-            }),
-            Statement::Insert {
-                table,
-                value,
-                returning,
-            } => self.atomic(|| {
-                let doc =
-                    mutation_result::Snapshot::after(self.insert(&table, object(value)?)?, None);
-                self.object_returning(&table, returning, vec![doc], params, limits)
-            }),
+            statement @ (Statement::Relate { .. } | Statement::Insert { .. }) => {
+                self.atomic(|| self.insert_object_in_savepoint(statement, params, limits))
+            }
             Statement::SelectRecordProjection { target, fields } => self
                 .profile_record_projection(&target, &fields, params, limits)
                 .map(|profile| profile.result),
