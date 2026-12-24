@@ -1629,10 +1629,6 @@ impl Connection {
         limits: Option<ResultLimits>,
     ) -> Result<QueryResult> {
         use romeql_parser::Statement;
-        let object = |expr| match self.evaluate(expr, params, None)? {
-            Value::Object(doc) => Ok(doc),
-            _ => Err(Error::Validation("expected a typed document object".into())),
-        };
         match romeql_parser::parse(sql)? {
             Statement::MutateDocument {
                 table,
