@@ -725,6 +725,10 @@ impl NativeDatabase {
     }
 }
 
+/// Only for this module: Node.js keeps its own allocator.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn cancellation_token(key: &str) -> napi::Result<romedb::CancellationToken> {
     cancellations()
         .lock()

@@ -132,3 +132,208 @@ impl Connection {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{CancellationToken, Connection, Database, EngineValue, Parameters};
+    use serde_json::{json, Value};
+
+    fn connection() -> Connection {
+        Database::open(":memory:").unwrap().connect().unwrap()
+    }
+
+    fn write(c: &Connection, statements: Value) -> crate::Result<Value> {
+        let body = json!({"readOnly": false, "statements": statements}).to_string();
+        let answer = c.execute_atomic_owner_request(&body, &CancellationToken::new())?;
+        Ok(serde_json::from_str(&answer).unwrap())
+    }
+
+    fn row(sql: &str, id: i64) -> Value {
+        json!({"sql": sql, "params": {"$i": {"type": "Integer", "value": id.to_string()}}})
+    }
+
+    fn count(c: &Connection, table: &str) -> i64 {
+        let result = c
+            .execute(&format!("SELECT count(*) FROM {table}"), &Parameters::new())
+            .unwrap();
+        match &result.rows[0][0] {
+            crate::Value::Integer(count) => *count,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn plain(c: &Connection, sql: &str) {
+        c.execute(sql, &Parameters::new()).unwrap();
+    }
+
+    fn is_known_native(c: &Connection, sql: &str) -> bool {
+        c.known_texts
+            .get(sql)
+            .is_some_and(|facts| facts.native_names.is_some())
+    }
+
+    const INSERT: &str = "INSERT INTO t(id) VALUES ($i)";
+
+    #[test]
+    fn a_repeated_native_write_reports_each_change_and_binds_its_own_values() {
+        let c = connection();
+        plain(&c, "CREATE TABLE t(id INTEGER PRIMARY KEY, n INTEGER)");
+        let insert = "INSERT INTO t(id) VALUES ($i) RETURNING id, n";
+        let answer = write(&c, json!([row(insert, 1), row(insert, 2), row(insert, 3)])).unwrap();
+        assert!(is_known_native(&c, insert));
+        for (i, result) in answer["results"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(result["affected"], "1", "{result}");
+            assert_eq!(result["columns"], json!(["id", "n"]));
+            assert_eq!(result["rows"].as_array().unwrap().len(), 1);
+            assert!(result["rows"][0][0]
+                .to_string()
+                .contains(&(i + 1).to_string()));
+        }
+        let delete = "DELETE FROM t WHERE id >= $i";
+        let answer = write(&c, json!([row(delete, 9), row(delete, 2), row(delete, 1)])).unwrap();
+        let affected: Vec<_> = answer["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|result| result["affected"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(affected, ["0", "2", "1"]);
+        // A parameter that is left out is NULL again, not the value before it.
+        write(&c, json!([row(INSERT, 7), {"sql": INSERT, "params": {}}])).unwrap();
+        assert_eq!(count(&c, "t"), 2);
+        let unknown = json!({"sql": INSERT, "params": {"$x": {"type": "Null"}}});
+        let failed = write(&c, json!([row(INSERT, 20), unknown]));
+        assert!(
+            matches!(failed, Err(crate::Error::Parameter(_))),
+            "{failed:?}"
+        );
+        assert_eq!(count(&c, "t"), 2);
+    }
+
+    #[test]
+    fn a_known_text_follows_the_table_when_it_becomes_a_collection() {
+        let c = connection();
+        plain(&c, "CREATE TABLE t(id INTEGER PRIMARY KEY)");
+        let sql = "INSERT INTO t(n) VALUES ($i)";
+        plain(&c, "DROP TABLE t");
+        plain(&c, "CREATE TABLE t(n INTEGER)");
+        write(&c, json!([row(sql, 1), row(sql, 2)])).unwrap();
+        assert!(is_known_native(&c, sql));
+        plain(&c, "DROP TABLE t");
+        plain(&c, "CREATE TABLE t");
+        write(&c, json!([row(sql, 3)])).unwrap();
+        let rows = c.execute("SELECT * FROM t", &Parameters::new()).unwrap();
+        let crate::Value::Object(document) = &rows.rows[0][0] else {
+            panic!("expected a document");
+        };
+        assert_eq!(document["n"], crate::Value::Integer(3));
+    }
+
+    #[test]
+    fn a_schema_change_between_two_uses_in_one_request_is_seen() {
+        let c = connection();
+        plain(&c, "CREATE TABLE t(id INTEGER PRIMARY KEY)");
+        let all = "INSERT INTO t VALUES ($i)";
+        let failed = write(
+            &c,
+            json!([
+                row(all, 1),
+                {"sql": "ALTER TABLE t ADD COLUMN b INTEGER"},
+                row(all, 2)
+            ]),
+        );
+        let error = failed.unwrap_err().to_string();
+        assert!(error.contains("2 columns but 1 values"), "{error}");
+        assert_eq!(count(&c, "t"), 0);
+        // The failed request also undid the new column.
+        write(&c, json!([row(all, 1), row(all, 2)])).unwrap();
+        assert_eq!(count(&c, "t"), 2);
+    }
+
+    #[test]
+    fn a_failed_statement_leaves_the_text_usable() {
+        let c = connection();
+        plain(&c, "CREATE TABLE t(id INTEGER PRIMARY KEY)");
+        let failed = write(&c, json!([row(INSERT, 1), row(INSERT, 2), row(INSERT, 1)]));
+        assert_eq!(failed.unwrap_err().code(), "RDB_CONSTRAINT");
+        assert_eq!(count(&c, "t"), 0);
+        write(&c, json!([row(INSERT, 1), row(INSERT, 2)])).unwrap();
+        assert_eq!(count(&c, "t"), 2);
+    }
+
+    #[test]
+    fn managed_names_stay_refused_for_a_repeated_text() {
+        let c = connection();
+        for _ in 0..2 {
+            let sql = "INSERT INTO __romedb_catalog VALUES ('x', $i)";
+            assert!(write(&c, json!([row(sql, 1)])).is_err());
+        }
+    }
+
+    #[test]
+    fn an_endpoint_deleted_in_the_same_request_is_missing_for_the_next_edge() {
+        let c = connection();
+        plain(&c, "CREATE TABLE people");
+        plain(&c, "CREATE EDGE TABLE knows FROM people TO people");
+        for name in ["a", "b"] {
+            plain(&c, &format!("INSERT INTO people {{ id: people:{name} }}"));
+        }
+        let relate = json!({"sql": "RELATE people:a -> knows -> people:b"});
+        write(&c, json!([relate, relate, relate])).unwrap();
+        assert_eq!(count(&c, "knows"), 3);
+        plain(&c, "DELETE FROM knows");
+        let failed = write(
+            &c,
+            json!([
+                relate,
+                {"sql": "DELETE FROM knows"},
+                {"sql": "DELETE people:b"},
+                relate
+            ]),
+        );
+        assert!(failed.unwrap_err().to_string().contains("does not exist"));
+        assert_eq!((count(&c, "knows"), count(&c, "people")), (0, 2));
+    }
+
+    #[test]
+    fn a_rolled_back_catalog_change_is_forgotten() {
+        let c = connection();
+        plain(&c, "CREATE TABLE docs");
+        c.atomic(|| {
+            assert!(c.catalog("docs")?.indexes.is_empty());
+            let undone: crate::Result<()> = c.atomic(|| {
+                plain(&c, "CREATE INDEX docs_n ON docs(n)");
+                assert_eq!(c.catalog("docs")?.indexes.len(), 1);
+                Err(crate::Error::Validation("undo".into()))
+            });
+            assert!(undone.is_err());
+            assert!(c.catalog("docs")?.indexes.is_empty());
+            // A direct change of the stored definition is seen as well.
+            c.run(
+                "DELETE FROM __romedb_catalog WHERE name = ?1",
+                &[EngineValue::Text("docs".into())],
+            )?;
+            assert!(matches!(c.catalog("docs"), Err(crate::Error::NotFound(_))));
+            assert!(!c.collection_names()?.contains("docs"));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn known_texts_stay_within_their_bounds() {
+        let c = connection();
+        plain(&c, "CREATE TABLE t(id INTEGER PRIMARY KEY, s TEXT)");
+        for i in 0..200 {
+            let literal = "x".repeat(20_000);
+            let sql = format!("INSERT INTO t VALUES ({i}, '{literal}')");
+            write(&c, json!([{"sql": sql}])).unwrap();
+        }
+        let texts = c.known_texts.lock();
+        assert!(texts.facts.len() <= super::MOST_TEXTS && texts.bytes <= super::MOST_BYTES);
+        assert_eq!(
+            texts.bytes,
+            texts.facts.keys().map(String::len).sum::<usize>()
+        );
+    }
+}
