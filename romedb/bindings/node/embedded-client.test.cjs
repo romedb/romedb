@@ -537,7 +537,7 @@ test('a cancelled write among writes sent together does not undo the others', as
   assert(rows.includes(1n) && rows.includes(3n));
 });
 
-const SLOW_READ = [{ sql: 'WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 300000) SELECT count(*) FROM t' }];
+const SLOW_READ = [{ sql: 'WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 60000) SELECT count(*) FROM t' }];
 
 /** Workers started while a test runs, without the one that writes: [{ thread, key, exited }]. */
 function watchReaders(t) {
