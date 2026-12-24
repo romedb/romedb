@@ -17,6 +17,8 @@ Test `error.code`, not the message.
 
 ## Repeat a transaction
 
+With `romedb serve`, a write waits up to 5 seconds for another write of the same row before it fails with `RDB_WRITE_CONFLICT`.
+
 Read the data again inside the loop, because it has changed:
 
 ```js
