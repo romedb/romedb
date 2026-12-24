@@ -100,6 +100,40 @@ fn every_read_reports_the_writes_in_its_snapshot() {
 }
 
 #[test]
+fn reads_that_end_do_not_refuse_writes() {
+    let (shared, writer) = open(Arc::new(UnixIO::new().unwrap()));
+    shared
+        .write(
+            &writer,
+            &[
+                "CREATE TABLE counter (n INTEGER)",
+                "INSERT INTO counter VALUES (0)",
+            ],
+        )
+        .unwrap();
+    let finished = AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        for _ in 0..3 {
+            threads.spawn(|| {
+                let reader = shared.reads.open_reader(&shared.database).unwrap();
+                while !finished.load(Ordering::SeqCst) {
+                    shared.read(&reader, "SELECT n FROM counter").unwrap();
+                }
+            });
+        }
+        let outcomes = (0..1500)
+            .map(|_| shared.write(&writer, &["UPDATE counter SET n = n + 1"]))
+            .collect::<Vec<_>>();
+        finished.store(true, Ordering::SeqCst);
+        let refused = outcomes.iter().filter_map(|outcome| outcome.as_ref().err());
+        assert_eq!(
+            refused.map(romedb::Error::code).collect::<Vec<_>>(),
+            [""; 0]
+        );
+    });
+}
+
+#[test]
 fn reads_and_writes_beside_each_other_have_only_their_own_limits() {
     let (shared, writer) = open(Arc::new(UnixIO::new().unwrap()));
     let reader = shared.reads.open_reader(&shared.database).unwrap();

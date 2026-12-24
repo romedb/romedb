@@ -7,6 +7,24 @@ below tracks upstream replacement candidates; no patch is removed from the
 existing pinned engine merely because a newer upstream revision contains a fix.
 No automatic removal or periodic monitoring is configured.
 
+## A read that ends does not refuse a write (2026-12-24)
+
+A transaction is `Preparing` for a moment while it commits, also when it wrote nothing. A
+write that started in that moment failed with `Busy`, because `acquire_exclusive_tx` in
+`core/mvcc/database/mod.rs` refuses a new writer while another transaction prepares. The
+embedded client runs reads beside its writer, and about one write in 1,000 failed with
+`RDB_BUSY` while reads overlapped.
+
+A transaction that commits without a changed row or header now sets `ends_without_writes`
+before it becomes `Preparing`, and `has_preparing_tx_other_than` does not count it. Such a
+transaction changes nothing that a writer could conflict with. Transactions with writes,
+and the snapshot of a checkpoint, are handled as before.
+
+Keep this exception until upstream lets a write start while a read-only transaction ends.
+The regressions are `test_write_starts_while_a_read_only_transaction_ends` in
+`core/mvcc/database/tests.rs` and `reads_that_end_do_not_refuse_writes` in
+`romedb/tests/tests/shared_reads.rs`.
+
 ## Full-text merges keep room for new segments (2026-12-24)
 
 A statement that leaves more than `PRAGMA fts_merge_threshold` segments (32) merges the

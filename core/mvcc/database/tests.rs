@@ -7490,6 +7490,7 @@ fn new_tx_in<A: super::RowVersionAllocator>(
         log_appended: AtomicBool::new(false),
         commit_dep_counter: AtomicU64::new(0),
         abort_now: AtomicBool::new(false),
+        ends_without_writes: AtomicBool::new(false),
         commit_dep_set: Mutex::new(HashSet::default()),
         holds_blocking_checkpoint_read: AtomicBool::new(false),
         schema_generation_at_begin: 0,
@@ -9213,6 +9214,7 @@ fn transaction_display() {
         log_appended: AtomicBool::new(false),
         commit_dep_counter: AtomicU64::new(0),
         abort_now: AtomicBool::new(false),
+        ends_without_writes: AtomicBool::new(false),
         commit_dep_set: Mutex::new(HashSet::default()),
         holds_blocking_checkpoint_read: AtomicBool::new(false),
         schema_generation_at_begin: 0,
@@ -21493,6 +21495,48 @@ fn test_per_statement_atomicity_across_multi_statement_autoincrement_tx() {
         9223372036854775807,
         "second surviving row id"
     );
+}
+
+/// A read-only transaction that is about to end must not make a write fail with Busy.
+#[test]
+fn test_write_starts_while_a_read_only_transaction_ends() {
+    let db = MvccTestDbNoConn::new_with_random_db();
+    let writer = db.connect();
+    writer.execute("CREATE TABLE t(n INTEGER)").unwrap();
+    writer.execute("INSERT INTO t VALUES (1)").unwrap();
+    let mvcc_store = db.get_mvcc_store();
+
+    let reader = db.connect();
+    reader.execute("BEGIN").unwrap();
+    get_rows(&reader, "SELECT n FROM t");
+    let reader_id = reader.get_mv_tx_id().unwrap();
+    let dependencies = |change: fn(&AtomicU64)| {
+        change(
+            &mvcc_store
+                .txs
+                .get(&reader_id)
+                .unwrap()
+                .value()
+                .commit_dep_counter,
+        )
+    };
+    dependencies(|count| {
+        count.fetch_add(1, Ordering::AcqRel);
+    });
+    let mut commit = reader.prepare("COMMIT").unwrap();
+    commit.step().unwrap();
+    assert!(matches!(
+        mvcc_store.txs.get(&reader_id).unwrap().value().state.load(),
+        TransactionState::Preparing(_)
+    ));
+
+    writer.execute("UPDATE t SET n = 2").unwrap();
+
+    dependencies(|count| {
+        count.fetch_sub(1, Ordering::AcqRel);
+    });
+    commit.run_ignore_rows().unwrap();
+    assert_eq!(get_rows(&reader, "SELECT n FROM t")[0][0].as_int(), Some(2));
 }
 
 /// Regression: out-of-order MVCC commit finalization must not let an older

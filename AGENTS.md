@@ -250,7 +250,13 @@ estimate passes the limit stops with an interrupt before COMMIT, like the mutati
 Keep it until upstream can limit the log size of a transaction before its commit; the
 register has the regressions.
 
-Newest patch (2026-12-24): **full-text merges keep room for new segments**,
+Newest patch (2026-12-24): **a read that ends does not refuse a write**,
+`Transaction::ends_without_writes` and `has_preparing_tx_other_than` in
+`core/mvcc/database/mod.rs`. A transaction that commits without writes no longer counts as
+one that prepares, so a write that starts at that moment does not fail with `Busy`. Keep it
+until upstream does the same; the register has the regressions.
+
+Newer patch (2026-12-24): **full-text merges keep room for new segments**,
 `clean_segments_to_merge` in `core/index_method/fts/mod.rs`. A merge that would leave less
 than a quarter of `fts_merge_threshold` free also takes the next smallest segments, until
 half is free. Without it almost every insert merged when larger segments nearly filled the
