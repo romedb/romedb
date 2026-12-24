@@ -1967,7 +1967,9 @@ fn test_named_savepoint_recovers_poison_from_lazy_attached_writer() {
         (&aux_path, "SELECT n FROM sink", 10),
     ] {
         let io = Arc::new(PlatformIO::new().unwrap());
-        let reopened = Database::open_file(io, path.to_str().unwrap(), Arc::new(crate::SqliteDialect)).unwrap();
+        let reopened =
+            Database::open_file(io, path.to_str().unwrap(), Arc::new(crate::SqliteDialect))
+                .unwrap();
         let connection = reopened.connect().unwrap();
         assert_eq!(scalar_i64(&connection, query), expected);
         assert_eq!(scalar_text(&connection, "PRAGMA integrity_check"), "ok");
@@ -2661,4 +2663,169 @@ fn external_aggregate_context_lives_while_a_prepared_statement_uses_it() {
         1,
         "dropping the last statement releases the replaced registration"
     );
+}
+
+#[cfg(all(feature = "fts", feature = "io_memory_yield", feature = "test_helper"))]
+#[test]
+fn fts_shared_segment_resumes_at_every_yield() {
+    for mvcc in [false, true] {
+        for (begin, end) in [
+            ("BEGIN", "COMMIT"),
+            ("SAVEPOINT outer", "RELEASE outer"),
+            (
+                "BEGIN",
+                "SELECT count(*) FROM docs WHERE fts_match(body, 'common')",
+            ),
+        ] {
+            for abandon in [false, true] {
+                let (io, conn) = shared_segment_connection(mvcc, "resume");
+                conn.execute(begin).unwrap();
+                for id in 1..=3 {
+                    conn.execute(format!("INSERT INTO docs VALUES ({id}, 'common {id}')"))
+                        .unwrap();
+                }
+                conn.set_yield_injector(Some(FixedYieldInjector::new([
+                    crate::index_method::IndexMethodYieldPoint::FtsStatementFlushStaged.point(),
+                ])));
+                let mut statement = conn.prepare(end).unwrap();
+                let mut yields = 0;
+                loop {
+                    match statement.step().unwrap() {
+                        StepResult::IO => io.step().unwrap(),
+                        StepResult::Yield => {
+                            yields += 1;
+                            if abandon {
+                                break;
+                            }
+                        }
+                        StepResult::Row => {}
+                        StepResult::Done => break,
+                        other => panic!("unexpected result for {end}: {other:?}"),
+                    }
+                }
+                drop(statement);
+                assert_eq!(yields, 1, "mvcc={mvcc}, end={end}, abandon={abandon}");
+                conn.set_yield_injector(None);
+
+                let search = "SELECT id FROM docs WHERE fts_match(body, 'common') ORDER BY id";
+                let everything: Vec<_> = (1..=3).map(|id| vec![Value::from_i64(id)]).collect();
+                if conn.get_auto_commit() {
+                    let rows = get_rows(&conn, "SELECT id FROM docs ORDER BY id");
+                    assert!(rows == everything || (abandon && rows.is_empty()));
+                    assert_eq!(get_rows(&conn, search), rows);
+                } else {
+                    assert_eq!(get_rows(&conn, search), everything);
+                    conn.execute(if begin == "BEGIN" { "COMMIT" } else { end })
+                        .unwrap();
+                    assert_eq!(get_rows(&conn, search), everything);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(feature = "fts", feature = "io_memory_yield", feature = "test_helper"))]
+#[test]
+fn fts_transaction_cannot_commit_after_its_shared_segment_failed() {
+    use crate::index_method::IndexMethodYieldPoint;
+
+    let search = "SELECT id FROM docs WHERE fts_match(body, 'common') ORDER BY id";
+    for mvcc in [false, true] {
+        for point in [
+            IndexMethodYieldPoint::FtsStatementFlushStaged.point(),
+            IndexMethodYieldPoint::FtsAutoMergeClaimStaged.point(),
+        ] {
+            let (_io, conn) = shared_segment_connection(mvcc, "failure");
+            conn.execute("PRAGMA fts_merge_threshold = 1").unwrap();
+            conn.execute("INSERT INTO docs VALUES (1, 'common 1')")
+                .unwrap();
+
+            conn.execute("BEGIN").unwrap();
+            conn.execute("INSERT INTO docs VALUES (2, 'common 2')")
+                .unwrap();
+            conn.set_failure_injector(Some(Arc::new(FailOnceAt(Mutex::new(Some((
+                point,
+                LimboError::InternalError("forced failure".to_string()),
+            )))))));
+            let error = conn.execute("COMMIT").unwrap_err();
+            assert!(error.to_string().contains("forced failure"), "{error}");
+            conn.set_failure_injector(None);
+            assert!(
+                conn.get_auto_commit(),
+                "a failed COMMIT rolls the transaction back"
+            );
+            assert_eq!(get_rows(&conn, search), vec![vec![Value::from_i64(1)]]);
+            assert_eq!(
+                get_rows(&conn, "SELECT id FROM docs"),
+                vec![vec![Value::from_i64(1)]]
+            );
+
+            conn.execute("BEGIN").unwrap();
+            conn.execute("INSERT INTO docs VALUES (3, 'common 3')")
+                .unwrap();
+            conn.execute("SAVEPOINT recover").unwrap();
+            conn.execute("INSERT INTO docs VALUES (4, 'common 4')")
+                .unwrap();
+            conn.set_failure_injector(Some(Arc::new(FailOnceAt(Mutex::new(Some((
+                point,
+                LimboError::Busy,
+            )))))));
+            conn.prepare(search).unwrap().run_ignore_rows().unwrap_err();
+            conn.set_failure_injector(None);
+            assert!(conn.tx_is_poisoned());
+            conn.execute("ROLLBACK TO recover").unwrap();
+            assert!(!conn.tx_is_poisoned());
+            conn.execute("COMMIT").unwrap();
+            let expected = vec![vec![Value::from_i64(1)], vec![Value::from_i64(3)]];
+            assert_eq!(get_rows(&conn, search), expected, "mvcc={mvcc}");
+            assert_eq!(get_rows(&conn, "SELECT id FROM docs ORDER BY id"), expected);
+        }
+    }
+}
+
+#[cfg(all(feature = "fts", feature = "io_memory_yield", feature = "test_helper"))]
+#[derive(Debug)]
+struct FailOnceAt(Mutex<Option<(YieldPoint, LimboError)>>);
+
+#[cfg(all(feature = "fts", feature = "io_memory_yield", feature = "test_helper"))]
+impl crate::mvcc::yield_points::FailureInjector for FailOnceAt {
+    fn should_fail(
+        &self,
+        _instance_id: u64,
+        _selection_key: u64,
+        point: YieldPoint,
+    ) -> Option<LimboError> {
+        self.0
+            .lock()
+            .take_if(|(expected, _)| *expected == point)
+            .map(|(_, error)| error)
+    }
+}
+
+#[cfg(all(feature = "fts", feature = "io_memory_yield", feature = "test_helper"))]
+fn shared_segment_connection(
+    mvcc: bool,
+    name: &str,
+) -> (Arc<crate::MemoryYieldIO>, Arc<Connection>) {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let io = Arc::new(crate::MemoryYieldIO::new());
+    let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let db = Database::open_file_with_flags(
+        io.clone(),
+        &format!("fts-shared-segment-{name}-{number}.db"),
+        OpenFlags::default(),
+        DatabaseOpts::new().with_index_method(true),
+        None,
+        Arc::new(SqliteDialect),
+    )
+    .unwrap();
+    let conn = db.connect().unwrap();
+    if mvcc {
+        conn.execute("PRAGMA journal_mode = 'mvcc'").unwrap();
+    }
+    conn.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, body TEXT)")
+        .unwrap();
+    conn.execute("CREATE INDEX docs_fts ON docs USING fts(body)")
+        .unwrap();
+    (io, conn)
 }

@@ -168,46 +168,37 @@ class EmbeddedDatabase {
   }
 }
 
+// One worker writes the file and answers a caller that is alone. Reads that would wait for
+// it run on readers: workers with a connection of their own to the database it opened.
+// Requests keep the order they were sent in: a read first waits for the writes before it.
+const MOST_READERS = 3;
+const READER_IDLE_MS = 30_000;
+
 class Session {
-  #worker; #pending = new Map(); #bytes = 0; #next = 0; #failure;
+  #file; #writer; #readers = new Set(); #mostReaders = MOST_READERS; #idleCheck;
+  #pending = new Map(); #bytes = 0; #next = 0; #failure;
   references = 0; closing = false; ready; closed;
   constructor(file, create) {
-    this.url = pathToFileURL(file).href;
-    this.#worker = new Worker(require.resolve('./embedded-worker.cjs'), { workerData: { path: file, url: this.url, databaseId: randomUUID(), create } });
-    let resolveReady, rejectReady, resolveExit;
-    this.ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
-    this.closed = new Promise(resolve => { resolveExit = resolve; });
+    this.#file = { path: file, url: pathToFileURL(file).href, databaseId: randomUUID(), mostReaders: MOST_READERS };
+    this.url = this.#file.url;
+    this.#writer = this.#start({ ...this.#file, create });
+    let rejectReady;
+    this.ready = new Promise((resolve, reject) => { this.#writer.onReady = resolve; rejectReady = reject; });
+    this.closed = this.#writer.exited;
     this.ready.catch(() => {});
-    this.#worker.on('message', message => {
-      if (message.ready) return resolveReady();
-      if (message.readyError) {
-        this.#failure = new common.ClientError(message.readyError.code, message.readyError.message, 'not-sent');
-        rejectReady(this.#failure);
-        return;
-      }
-      const pending = this.#pending.get(message.id);
-      if (!pending) return;
-      this.#pending.delete(message.id);
-      this.#bytes -= pending.bytes;
-      pending.listener?.[Symbol.dispose]();
-      native.releaseCancellationToken(pending.token);
-      if (message.error) pending.reject(new common.ClientError(message.error.code, message.error.message, message.error.outcome));
-      else pending.resolve(message.result);
-    });
-    this.#worker.on('error', () => {
+    this.#writer.onReadyError = error => {
+      this.#failure = new common.ClientError(error.code, error.message, 'not-sent');
+      rejectReady(this.#failure);
+    };
+    this.#writer.thread.on('error', () => {
       this.#failure ??= new common.ClientError('RDB_TRANSPORT', 'Embedded worker failed; reconcile pending writes', 'unknown');
       rejectReady(this.#failure);
     });
-    this.#worker.on('exit', code => {
+    this.#writer.thread.on('exit', code => {
       this.#failure ??= new common.ClientError('RDB_CLOSED', code === 0 ? 'Embedded worker closed' : 'Embedded worker exited unexpectedly', 'unknown');
       rejectReady(this.#failure);
-      for (const pending of this.#pending.values()) {
-        pending.listener?.[Symbol.dispose]();
-        native.releaseCancellationToken(pending.token);
-        pending.reject(this.#failure);
-      }
-      this.#pending.clear(); this.#bytes = 0;
-      resolveExit();
+      for (const id of [...this.#pending.keys()]) this.#take(id).reject(this.#failure);
+      for (const reader of this.#readers) this.#stopReader(reader);
     });
   }
   request(operation, body, signal, duration) {
@@ -224,19 +215,101 @@ class Session {
         // An export settles when the worker reports it, so a late cancellation cannot hide a finished file.
         if (operation !== 'export') reject(new common.ClientError('RDB_CANCELLED', operation === 'write' ? 'Write was not confirmed; recover the saved request' : 'Embedded request cancelled', operation === 'write' ? 'unknown' : 'read-failed'));
       });
-      this.#pending.set(id, { resolve, reject, token, listener, bytes }); this.#bytes += bytes;
-      try { this.#worker.postMessage({ id, operation, body, cancellationKey: token }); }
-      catch {
-        this.#pending.delete(id); this.#bytes -= bytes;
-        listener?.[Symbol.dispose](); native.releaseCancellationToken(token);
-        reject(new common.ClientError('RDB_TRANSPORT', 'Embedded request could not be dispatched', 'not-sent'));
-      }
+      this.#pending.set(id, { resolve, reject, token, listener, bytes, operation, body, readsAfter: [] }); this.#bytes += bytes;
+      if (operation === 'read') this.#sendRead(id);
+      else this.#send(id, this.#writer);
     });
   }
   async close() {
     this.closing = true;
-    try { if (!this.#failure) await this.request('close'); }
-    finally { await this.closed; }
+    clearInterval(this.#idleCheck);
+    try {
+      await Promise.all([...this.#readers].map(reader => this.#stopReader(reader)));
+      if (!this.#failure) await this.request('close');
+    } finally { await this.closed; }
+  }
+  #start(workerData) {
+    const thread = new Worker(require.resolve('./embedded-worker.cjs'), { workerData });
+    const worker = { thread, requests: 0, reads: 0, ready: false, stopping: false, lastUsed: Date.now() };
+    worker.exited = new Promise(resolve => thread.on('exit', () => resolve()));
+    thread.on('message', message => {
+      if (message.ready) { worker.ready = true; worker.key = message.key; worker.onReady?.(); }
+      else if (message.readyError) worker.onReadyError(message.readyError);
+      else if (message.needsWriter) { if (this.#pending.has(message.id)) this.#send(message.id, this.#writer); }
+      else {
+        const pending = this.#take(message.id);
+        if (!pending) return;
+        if (message.error) pending.reject(new common.ClientError(message.error.code, message.error.message, message.error.outcome));
+        else pending.resolve(message.result);
+      }
+    });
+    return worker;
+  }
+  #sendRead(id) {
+    let write;
+    for (const [earlier, pending] of this.#pending) if (earlier < id && pending.operation === 'write') write = pending;
+    if (write) write.readsAfter.push(id);
+    else this.#send(id, this.#workerForRead());
+  }
+  #send(id, worker) {
+    const pending = this.#pending.get(id);
+    this.#leave(pending);
+    pending.worker = worker;
+    worker.requests++;
+    if (pending.operation === 'read') worker.reads++;
+    try { worker.thread.postMessage({ id, operation: pending.operation, body: pending.body, cancellationKey: pending.token }); }
+    catch { this.#take(id).reject(new common.ClientError('RDB_TRANSPORT', 'Embedded request could not be dispatched', 'not-sent')); }
+  }
+  #take(id) {
+    const pending = this.#pending.get(id);
+    if (!pending) return undefined;
+    this.#pending.delete(id);
+    this.#bytes -= pending.bytes;
+    this.#leave(pending);
+    pending.listener?.[Symbol.dispose]();
+    native.releaseCancellationToken(pending.token);
+    if (!this.#failure) for (const read of pending.readsAfter) if (this.#pending.has(read)) this.#sendRead(read);
+    return pending;
+  }
+  #leave({ worker, operation }) {
+    if (!worker) return;
+    worker.requests--;
+    if (operation === 'read') worker.reads--;
+    worker.lastUsed = Date.now();
+  }
+  #workerForRead() {
+    const writer = this.#writer;
+    if (writer.requests === 0 || this.closing) return writer;
+    const readers = [...this.#readers].filter(reader => reader.ready && !reader.stopping);
+    const idle = readers.find(reader => reader.requests === 0);
+    if (idle) return idle;
+    if (readers.length === this.#readers.size && readers.length < this.#mostReaders) this.#startReader();
+    // A write can take long, so reads go behind one only when there is no reader yet.
+    if (readers.length === 0 || writer.reads === writer.requests) readers.push(writer);
+    return readers.reduce((least, worker) => worker.requests < least.requests ? worker : least);
+  }
+  #startReader() {
+    const reader = this.#start({ ...this.#file, readerOf: this.#writer.key });
+    this.#readers.add(reader);
+    // Only the writer keeps the process running.
+    reader.thread.unref();
+    // Without readers, reads take turns on the writer.
+    reader.onReadyError = () => { reader.stopping = true; this.#mostReaders = 0; };
+    reader.thread.on('error', () => {});
+    reader.thread.on('exit', () => {
+      this.#readers.delete(reader);
+      for (const [id, pending] of this.#pending) if (pending.worker === reader) this.#take(id).reject(new common.ClientError('RDB_TRANSPORT', 'Embedded read worker failed', 'read-failed'));
+    });
+    this.#idleCheck ??= setInterval(() => {
+      for (const reader of this.#readers) if (reader.ready && reader.requests === 0 && Date.now() - reader.lastUsed >= READER_IDLE_MS) this.#stopReader(reader);
+    }, READER_IDLE_MS / 3).unref();
+  }
+  #stopReader(reader) {
+    if (!reader.stopping) {
+      reader.stopping = true;
+      reader.thread.postMessage({ operation: 'close' });
+    }
+    return reader.exited;
   }
 }
 

@@ -1033,6 +1033,8 @@ pub struct Transaction<A: RowVersionAllocator = TursoAllocator> {
     /// commit or abort.
     /// Hekaton Section 2.7: "A transaction cannot commit until this counter is zero."
     commit_dep_counter: AtomicU64,
+    /// Set before `Preparing` when the transaction ends without anything to write.
+    ends_without_writes: AtomicBool,
     /// Flag: a depended-on transaction aborted; this transaction must abort too.
     /// Hekaton Section 2.7: "AbortNow that other transactions can set to tell T to abort."
     abort_now: AtomicBool,
@@ -1074,6 +1076,7 @@ impl<A: RowVersionAllocator> Transaction<A> {
             pager_commit_lock_held: AtomicBool::new(false),
             log_appended: AtomicBool::new(false),
             commit_dep_counter: AtomicU64::new(0),
+            ends_without_writes: AtomicBool::new(false),
             abort_now: AtomicBool::new(false),
             commit_dep_set: Mutex::new(HashSet::default()),
             holds_blocking_checkpoint_read: AtomicBool::new(false),
@@ -3189,6 +3192,7 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> StateTransition for CommitStat
 
                     let can_commit_tx = !(exclusive_conflict || schema_conflict);
                     if can_commit_tx || read_only {
+                        tx.ends_without_writes.store(read_only, Ordering::Release);
                         tx.state.store(TransactionState::Preparing(ts));
                     }
                 });
@@ -7495,10 +7499,14 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
         self.exclusive_tx.load(Ordering::Acquire) != NO_EXCLUSIVE_TX
     }
 
+    /// A transaction that ends without writes does not count: a new writer cannot
+    /// conflict with it.
     fn has_preparing_tx_other_than(&self, tx_id: TxID) -> bool {
         self.txs.iter().any(|entry| {
+            let tx = entry.value();
             *entry.key() != tx_id
-                && matches!(entry.value().state.load(), TransactionState::Preparing(_))
+                && matches!(tx.state.load(), TransactionState::Preparing(_))
+                && !tx.ends_without_writes.load(Ordering::Acquire)
         })
     }
 

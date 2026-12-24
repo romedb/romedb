@@ -7,6 +7,129 @@ below tracks upstream replacement candidates; no patch is removed from the
 existing pinned engine merely because a newer upstream revision contains a fix.
 No automatic removal or periodic monitoring is configured.
 
+## A read that ends does not refuse a write (2026-12-24)
+
+A transaction is `Preparing` for a moment while it commits, also when it wrote nothing. A
+write that started in that moment failed with `Busy`, because `acquire_exclusive_tx` in
+`core/mvcc/database/mod.rs` refuses a new writer while another transaction prepares. The
+embedded client runs reads beside its writer, and about one write in 1,000 failed with
+`RDB_BUSY` while reads overlapped.
+
+A transaction that commits without a changed row or header now sets `ends_without_writes`
+before it becomes `Preparing`, and `has_preparing_tx_other_than` does not count it. Such a
+transaction changes nothing that a writer could conflict with. Transactions with writes,
+and the snapshot of a checkpoint, are handled as before.
+
+Keep this exception until upstream lets a write start while a read-only transaction ends.
+The regressions are `test_write_starts_while_a_read_only_transaction_ends` in
+`core/mvcc/database/tests.rs` and `reads_that_end_do_not_refuse_writes` in
+`romedb/tests/tests/shared_reads.rs`.
+
+## Full-text merges keep room for new segments (2026-12-24)
+
+A statement that leaves more than `PRAGMA fts_merge_threshold` segments (32) merges the
+smallest size layer that holds two of them. When larger segments nearly filled the limit,
+that freed almost no room, so almost every insert started another merge.
+
+`clean_segments_to_merge` in `core/index_method/fts/mod.rs` still starts with that layer.
+If the merge would leave less than a quarter of the limit free, it also takes the next
+smallest segments, until half of the limit is free. At the limit of 32, two merges are
+then at least nine inserts apart. Segments over 1 GiB are still never merged for their
+size, so an index with more than 24 of those can merge more often. The file format does
+not change.
+
+Measured with 1,500 single inserts into an index of each size, two rounds on one computer,
+medians and maximums in milliseconds:
+
+| Articles | Merges | Median | p95 | Slowest |
+|---|---|---|---|---|
+| 40,000 | 197 to 118 | 11.1 to 10.9 | 24.6 to 24.4 | 117 to 306 |
+| 45,000 | 273 to 102 | 11.4 to 11.1 | 25.3 to 24.4 | 120 to 372 |
+| 50,000 | 701 to 103 | 13.3 to 10.9 | 27.0 to 24.3 | 112 to 508 |
+| 55,000 | 451 to 103 | 11.3 to 11.1 | 28.7 to 25.1 | 958 to 614 |
+
+In the first 400 inserts at 55,000 articles the merges go from 399 to 25, and the median
+from 23.3 to 11.8 ms. The merges do not change at 20,000, 30,000, 35,000, 60,000, 65,000,
+70,000 and 80,000 articles, where enough room was left.
+
+The insert that also merges larger segments is slower than any other, about 110 ms for
+each megabyte. There was one in those 1,500 inserts. The old rule makes such a merge
+later, and it is larger. In a simulation of 100,000 single inserts after 50,000 articles,
+the largest merge goes from 6.8 to 3.1 MB, all merges together from 819 to 496 MB, and
+the merges over 1 MB from 9 to 15.
+
+The website benchmark (three alternating rounds, medians) shows `insert` at 11.8 and 11.5
+ms, its p95 at 24.9 and 22.7 ms, and `insert 16 at once` at 369 and 409 a second. Those
+two differ by less than the rounds do.
+
+Keep this exception until upstream leaves room after a merge. The regressions are
+`single_inserts_never_merge_more_often_than_every_ninth_time` and the three `merge_takes_`
+and `merge_never_takes_` tests in `core/index_method/fts/tests.rs`, and
+`fts_auto_merge_stays_rare_when_large_segments_fill_the_limit` in
+`tests/integration/index_method/mod.rs`, which had 39 merges in 40 inserts before.
+
+## Inserts of one transaction share a full-text segment (2026-12-23)
+
+Each statement that wrote to a full-text index built one Tantivy segment when it ended.
+Sixteen callers whose inserts share one commit paid for sixteen segments, although the
+commit itself was shared.
+
+A statement inside an explicit transaction now leaves its documents in memory when all it
+did to index methods was add rows. The connection writes them as one segment before:
+
+- `COMMIT`, or the `RELEASE` that commits;
+- a statement that reads, deletes from, optimizes, creates or drops an index-method index,
+  changes the schema, or runs a trigger or foreign key action;
+- the next statement, once 1,000 documents or 8 MiB of text wait.
+
+An autocommit statement is as before. So is the file format. The parts are:
+
+- `core/index_method/mod.rs`: `hold_statement_rows`, `held_rows`, `take_held_rows`,
+  `receive_held_rows` and `write_held_rows`. The defaults hold nothing.
+- `core/index_method/fts/mod.rs`: `held_docs`. Each document has the time it was added and
+  the time it was written, counted in savepoints. `ROLLBACK TO` drops the documents added
+  after its savepoint, and makes documents written after it wait again.
+- `core/connection.rs`: `write_held_index_rows` and `savepoint_clock`.
+- `core/vdbe/execute.rs`: `must_write_held_index_rows_first`, and the calls in `halt`,
+  `op_transaction_inner`, `op_auto_commit` and `op_savepoint`.
+
+No statement savepoint protects the write, so the transaction is marked as one that can
+only roll back until the write is complete. A failure therefore never commits rows without
+their index entries. Most errors roll the transaction back, as they do for any statement.
+After an error that keeps it open, such as `Busy`, `COMMIT` rolls back and `ROLLBACK TO` an
+earlier savepoint recovers.
+
+What a caller can notice: an error while building a segment is reported by the `COMMIT`,
+`RELEASE` or search that writes it, not by the insert. A search returns
+`StatementsInProgress` if documents wait while another write statement of the same
+connection is suspended between two rows. The execution meter charges each insert as
+before, because it counts rows at the insert opcode and never counted segment rows.
+
+Keep this exception until upstream builds one segment for the inserts of a transaction.
+The regressions are the tests named `fts_inserts_of_one_transaction_share_a_segment` to
+`fts_search_while_an_insert_is_suspended_reports_statements_in_progress` at the end of
+`tests/integration/index_method/mod.rs`, `fts_shared_segment_resumes_at_every_yield` and
+`fts_transaction_cannot_commit_after_its_shared_segment_failed` in
+`core/vdbe/statement_lifecycle_tests.rs`, and
+`text_documents_of_requests_together_share_one_segment` in
+`romedb/tests/tests/requests_together.rs`.
+
+Measured with the website benchmark (50,000 articles, three alternating rounds on one
+computer, medians): `insert 16 at once` went from 135 to 396 inserts a second. `insert`
+went from 10.3 to 10.9 ms, and `insert p95` from 22.3 to 22.7 ms. The other scenarios did
+not change beyond noise.
+
+The slower `insert` comes from how often segments merge, not from the insert itself. More
+than 32 visible segments start a merge, and `auto_merge_candidates` takes only the
+smallest size group. An index build now holds the rows of several statements, so it leaves
+other segments than before: 28 instead of 24 for these 50,000 articles. Fewer new segments
+then fit between two merges. In 1,500 single inserts that made 702 merges instead of 230,
+and a median of 11.9 to 13.1 ms instead of 10.7 to 11.2 ms. At other index sizes the count
+goes either way: 20,000 articles gave 19 merges instead of 41 in 400 inserts, and 80,000
+gave 21 instead of 66. The worst size measured was 55,000 articles, where 32 segments were
+left and almost every insert merged: a median of 21.8 ms instead of 11.7 ms. Away from the
+limit a single insert costs the same as before. The entry above changes the merge rule.
+
 ## Change counters can be reset (2026-12-23)
 
 `Connection::reset_change_counters` in `core/connection.rs` is an addition. It makes

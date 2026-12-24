@@ -19,6 +19,7 @@ use crate::util::{OpenMode, OpenOptions};
 use crate::Page;
 use crate::{
     ast, function,
+    index_method::HeldRows,
     io::{MemoryIO, IO},
     progress::{ProgressHandler, ProgressHandlerCallback},
     translate,
@@ -124,6 +125,8 @@ impl TempDbContext {
 #[derive(Debug, Clone)]
 pub(crate) struct NamedSavepointFrame {
     pub(crate) name: String,
+    /// `Connection::savepoint_clock` right after this savepoint opened.
+    pub(crate) opened_at: u64,
     pub(crate) starts_transaction: bool,
     pub(crate) deferred_fk_violations: isize,
     /// Rollback-only state at SAVEPOINT begin. ROLLBACK TO can undo an
@@ -154,10 +157,17 @@ pub(crate) struct NamedSavepointFrame {
 /// Info returned by `rollback_named_savepoint_frame` so callers can
 /// restore in-memory transaction and schema state after the pager has rolled back.
 pub(crate) struct RollbackFrameInfo {
+    pub(crate) opened_at: u64,
     pub(crate) poisoned_tx: bool,
     pub(crate) main_schema_snapshot: Arc<Schema>,
     pub(crate) temp_schema_snapshot: Option<Arc<Schema>>,
     pub(crate) staged_schema_snapshot: HashMap<usize, Arc<Schema>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeldRowsWrite {
+    Idle,
+    Running { poisoned_before: bool },
 }
 
 struct SchemaReparseGuard {
@@ -561,6 +571,11 @@ pub struct Connection {
     /// commit/rollback skip the mutex and sort when no index method was ever
     /// touched — the overwhelmingly common case.
     pub(crate) has_index_method_tx_cursors: crate::sync::atomic::AtomicBool,
+    /// Rows that `index_method_tx_cursors` hold in memory for this transaction.
+    pub(crate) held_index_rows: Mutex<crate::index_method::HeldRows>,
+    pub(crate) held_index_rows_write: Mutex<HeldRowsWrite>,
+    /// Counts the named savepoints this connection has opened.
+    pub(crate) savepoint_clock: AtomicU64,
     /// Connection-level named savepoint stack used to mirror savepoint state
     /// onto temp/attached databases that start participating after SAVEPOINT.
     pub(crate) named_savepoints: RwLock<Vec<NamedSavepointFrame>>,
@@ -2349,6 +2364,7 @@ impl Connection {
                 pager
                     .io
                     .block(|| {
+                        return_if_io!(self.write_held_index_rows());
                         return_if_io!(pager.commit_wal(
                             WalAutoActions::empty(),
                             self.get_sync_mode(),
@@ -2375,6 +2391,10 @@ impl Connection {
                     }
                 }
                 pager.rollback(false, self, true);
+            }
+            if !force_commit || commit_err.is_some() {
+                self.index_methods_on_transaction_rolled_back();
+                self.clear_tx_poison();
             }
             if let Some(err) = commit_err {
                 return Err(err);
@@ -5121,6 +5141,15 @@ impl Connection {
         f(&savepoints)
     }
 
+    pub(crate) fn release_commits_transaction(&self, name: &str) -> bool {
+        self.with_named_savepoints(|savepoints| {
+            savepoints
+                .iter()
+                .rposition(|savepoint| savepoint.name == name)
+                .is_some_and(|position| position == 0 && savepoints[0].starts_transaction)
+        })
+    }
+
     pub(crate) fn push_named_savepoint(&self, frame: NamedSavepointFrame) {
         self.named_savepoints.write().push(frame);
     }
@@ -5171,6 +5200,7 @@ impl Connection {
             .rposition(|savepoint| savepoint.name == name)?;
         let frame = &savepoints[target_idx];
         let info = RollbackFrameInfo {
+            opened_at: frame.opened_at,
             poisoned_tx: frame.poisoned_tx,
             main_schema_snapshot: frame.main_schema_snapshot.clone(),
             temp_schema_snapshot: frame.temp_schema_snapshot.clone(),
@@ -5197,24 +5227,90 @@ impl Connection {
         &self,
         mut entry: crate::index_method::TransactionIndexMethodCursor,
     ) {
-        entry.cursor.on_statement_committed(&entry.context);
         self.has_index_method_tx_cursors
             .store(true, Ordering::Release);
         let mut entries = self.index_method_tx_cursors.lock();
-        let previous = if let Some(position) = entries
+        let position = entries
             .iter()
-            .position(|existing| existing.same_attachment(&entry.context))
+            .position(|existing| existing.same_attachment(&entry.context));
+        if let Some(rows) = position.and_then(|position| entries[position].cursor.take_held_rows())
         {
+            entry.cursor.receive_held_rows(rows);
+        }
+        entry.cursor.on_statement_committed(&entry.context);
+        let previous = if let Some(position) = position {
             Some(std::mem::replace(&mut entries[position], entry))
         } else {
             entries.push(entry);
             None
         };
+        self.count_held_index_rows(&entries);
         drop(entries);
 
         if let Some(mut previous) = previous {
             previous.cursor.close(&previous.context);
         }
+    }
+
+    /// Write the rows that index methods hold in memory for this transaction.
+    ///
+    /// No statement savepoint protects these writes, so the transaction can only
+    /// roll back until they are complete. The caller must repeat the call after an
+    /// I/O yield, and no other statement may start before it has finished.
+    pub(crate) fn write_held_index_rows(&self) -> crate::types::IOResultOr<()> {
+        if !self.is_writing_held_index_rows() {
+            if *self.held_index_rows.lock() == HeldRows::None {
+                return Ok(IOResult::Done(()));
+            }
+            if self.n_active_writes.load(Ordering::SeqCst) > 0 {
+                return Err(LimboError::StatementsInProgress(
+                    "cannot use an index that waits for rows of this transaction",
+                )
+                .into());
+            }
+            *self.held_index_rows_write.lock() = HeldRowsWrite::Running {
+                poisoned_before: self.tx_is_poisoned(),
+            };
+            self.mark_tx_poisoned();
+        }
+        let mut entries = std::mem::take(&mut *self.index_method_tx_cursors.lock());
+        let mut result = Ok(IOResult::Done(()));
+        for entry in entries.iter_mut() {
+            result = entry.cursor.write_held_rows(&entry.context);
+            if result.is_err() {
+                entry.cursor.abort_statement(&entry.context);
+            }
+            if !matches!(result, Ok(IOResult::Done(()))) {
+                break;
+            }
+        }
+        self.count_held_index_rows(&entries);
+        *self.index_method_tx_cursors.lock() = entries;
+        if matches!(result, Ok(IOResult::IO(_))) {
+            return result;
+        }
+        let write = std::mem::replace(&mut *self.held_index_rows_write.lock(), HeldRowsWrite::Idle);
+        if result.is_ok()
+            && write
+                == (HeldRowsWrite::Running {
+                    poisoned_before: false,
+                })
+        {
+            self.clear_tx_poison();
+        }
+        result
+    }
+
+    pub(crate) fn is_writing_held_index_rows(&self) -> bool {
+        *self.held_index_rows_write.lock() != HeldRowsWrite::Idle
+    }
+
+    fn count_held_index_rows(&self, entries: &[crate::index_method::TransactionIndexMethodCursor]) {
+        *self.held_index_rows.lock() = entries
+            .iter()
+            .map(|entry| entry.cursor.held_rows())
+            .max()
+            .unwrap_or(HeldRows::None);
     }
 
     fn take_index_method_transaction_cursors(
@@ -5228,6 +5324,8 @@ impl Connection {
         {
             return Vec::new();
         }
+        *self.held_index_rows.lock() = HeldRows::None;
+        *self.held_index_rows_write.lock() = HeldRowsWrite::Idle;
         let mut entries = std::mem::take(&mut *self.index_method_tx_cursors.lock());
         entries.sort_by(|left, right| {
             (
@@ -5272,7 +5370,7 @@ impl Connection {
         }
     }
 
-    pub(crate) fn index_methods_on_savepoint_rolled_back(&self) {
+    pub(crate) fn index_methods_on_savepoint_rolled_back(&self, opened_at: u64) {
         if !self.has_index_method_tx_cursors.load(Ordering::Acquire) {
             return;
         }
@@ -5282,8 +5380,12 @@ impl Connection {
             "invalidating index-method state after savepoint rollback"
         );
         for entry in entries.iter_mut() {
-            entry.cursor.on_savepoint_rolled_back(&entry.context);
+            entry
+                .cursor
+                .on_savepoint_rolled_back(&entry.context, opened_at);
         }
+        *self.held_index_rows_write.lock() = HeldRowsWrite::Idle;
+        self.count_held_index_rows(&entries);
     }
 
     /// Roll back the current main-db transaction state and any attached-db

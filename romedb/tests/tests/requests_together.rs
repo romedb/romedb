@@ -128,3 +128,50 @@ fn requests_that_share_a_commit_have_only_their_own_limits() {
     let count = c.execute("SELECT count(*) FROM data", &Parameters::new());
     assert_eq!(count.unwrap().rows, [[Value::Integer(100_001)]]);
 }
+
+#[test]
+fn text_documents_of_requests_together_share_one_segment() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("app.romedb");
+    std::fs::File::create(&path).unwrap();
+    let db = Database::create_mvcc(path.to_str().unwrap()).unwrap();
+    let c = db.connect().unwrap();
+    let q = |sql: &str| c.execute(sql, &Parameters::new()).unwrap().rows;
+    q("CREATE TABLE articles");
+    q("CREATE SEARCH INDEX articles_text ON articles(body) USING FULLTEXT");
+    let log = path.with_extension("db-log");
+    let log_bytes = || std::fs::metadata(&log).unwrap().len();
+    let insert = |key: &str| {
+        request(&format!(
+            "INSERT INTO articles {{id:type::record('articles','{key}'),body:'shared {key}'}}"
+        ))
+    };
+    let hits = |word: &str| {
+        q(&format!(
+            "SELECT id FROM search::text('articles_text','{word}',100)"
+        ))
+        .len()
+    };
+
+    let before = log_bytes();
+    let mut requests = (0..8).map(|n| insert(&format!("a{n}"))).collect::<Vec<_>>();
+    requests.insert(3, insert("a1"));
+    let outcomes = c
+        .execute_atomic_owner_requests(&requests)
+        .unwrap()
+        .expect("row changes run together");
+    let together = log_bytes() - before;
+    let failed = outcomes.iter().filter(|outcome| outcome.is_err()).count();
+    assert_eq!(failed, 1, "{outcomes:?}");
+    assert_eq!(hits("shared"), 8);
+    assert_eq!(hits("a1"), 1);
+
+    let before = log_bytes();
+    for n in 0..8 {
+        let (body, token) = insert(&format!("b{n}"));
+        c.execute_atomic_owner_request(&body, &token).unwrap();
+    }
+    let alone = log_bytes() - before;
+    assert!(together * 2 < alone, "together {together}, alone {alone}");
+    assert_eq!(hits("shared"), 16);
+}
