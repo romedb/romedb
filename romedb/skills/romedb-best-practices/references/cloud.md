@@ -47,7 +47,7 @@ Files are private. Check the user before you make a link. The guide is at https:
 | Result of a write | 256 KiB |
 | Statements in one call | 256 |
 | Time for one query | 30 seconds |
-| Database | 10 GB |
+| Database | 20 GB, within the storage of the plan |
 
 Triggers, `PRAGMA`, `ATTACH` and `VACUUM` do not run in Cloud. For an index on more than about 50,000 documents, use `db.buildIndex(...)`.
 
