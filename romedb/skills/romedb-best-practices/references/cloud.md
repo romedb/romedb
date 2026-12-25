@@ -10,6 +10,8 @@ const db = await connect({ url: process.env.ROMEDB_URL, token: process.env.ROMED
 
 The URL is on the page of the database, and looks like `https://cloud.romedb.com/v1/organizations/<id>/databases/<id>`.
 
+A database can move to another location while the app runs. For some seconds of a move, Cloud refuses requests with status 409. `@romedb/client` sends them again by itself until `timeoutMs` is nearly over, so an app needs no loop for this. Other HTTP clients must send the same request again, with the same `requestId` for a write.
+
 ## Tokens
 
 Give an app a **database token** with the smallest access that works: read only, or read and write. Files need `files:read`, `files:write` or `files:delete` apart from that. An **organization key** is for scripts and deployments, not for an app. Do not ask the user to paste a token in the chat, and do not write one in a file that is committed.
