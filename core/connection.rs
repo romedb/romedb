@@ -5911,6 +5911,75 @@ mod tests {
     }
 
     #[test]
+    fn test_begin_does_not_create_an_unused_temp_database() {
+        let rows = |conn: &Arc<Connection>, sql: &str| {
+            let mut stmt = conn.prepare(sql).unwrap();
+            stmt.run_collect_rows().unwrap()
+        };
+        for (begin, mvcc) in [
+            ("BEGIN IMMEDIATE", false),
+            ("BEGIN EXCLUSIVE", false),
+            ("BEGIN IMMEDIATE", true),
+            ("BEGIN CONCURRENT", true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("test.db");
+            let io: Arc<dyn crate::IO> = Arc::new(crate::PlatformIO::new().unwrap());
+            let path = path.to_str().unwrap();
+            let db = Database::open_file(io, path, Arc::new(SqliteDialect)).unwrap();
+            let conn = db.connect().unwrap();
+            if mvcc {
+                conn.execute("PRAGMA journal_mode = 'mvcc'").unwrap();
+            }
+            conn.execute("CREATE TABLE t(v INTEGER)").unwrap();
+
+            // Work that names no temp object leaves no temp database behind.
+            for end in ["COMMIT", "ROLLBACK"] {
+                conn.execute(begin).unwrap();
+                conn.execute("INSERT INTO t VALUES (1)").unwrap();
+                conn.execute("UPDATE t SET v = 2").unwrap();
+                conn.execute(end).unwrap();
+                assert!(conn.temp.database.read().is_none(), "{begin} {end}");
+            }
+            assert_eq!(rows(&conn, "SELECT v FROM t").len(), 1, "{begin}");
+
+            // The first temp object of a transaction creates it and follows the transaction.
+            conn.execute(begin).unwrap();
+            conn.execute("CREATE TEMP TABLE tt(v INTEGER)").unwrap();
+            conn.execute("INSERT INTO tt VALUES (1)").unwrap();
+            conn.execute("ROLLBACK").unwrap();
+            assert!(conn.prepare("SELECT v FROM tt").is_err(), "{begin}");
+
+            // Now it exists, so BEGIN opens it as before.
+            conn.execute(begin).unwrap();
+            conn.execute("CREATE TEMP TABLE tt(v INTEGER)").unwrap();
+            conn.execute("INSERT INTO tt VALUES (1), (2)").unwrap();
+            conn.execute("COMMIT").unwrap();
+            conn.execute(begin).unwrap();
+            conn.execute("INSERT INTO tt VALUES (3)").unwrap();
+            conn.execute("ROLLBACK").unwrap();
+            assert_eq!(rows(&conn, "SELECT v FROM tt").len(), 2, "{begin}");
+
+            // A fresh connection: the first use commits, and a read alone creates it too.
+            let other = db.connect().unwrap();
+            other.execute(begin).unwrap();
+            other.execute("CREATE TEMP TABLE tt(v INTEGER)").unwrap();
+            other.execute("SAVEPOINT s").unwrap();
+            other.execute("INSERT INTO tt VALUES (1)").unwrap();
+            other.execute("ROLLBACK TO s").unwrap();
+            other.execute("INSERT INTO tt VALUES (2)").unwrap();
+            other.execute("COMMIT").unwrap();
+            let kept = |sql| rows(&other, sql).len();
+            assert_eq!(kept("SELECT v FROM tt WHERE v = 2"), 1, "{begin}");
+            assert_eq!(kept("SELECT v FROM tt"), 1, "{begin}");
+            let reader = db.connect().unwrap();
+            reader.execute(begin).unwrap();
+            assert!(rows(&reader, "SELECT name FROM temp.sqlite_schema").is_empty());
+            reader.execute("COMMIT").unwrap();
+        }
+    }
+
+    #[test]
     fn test_reprepare_after_temp_store_reset_does_not_panic() {
         let temp_dir = TempDir::new().unwrap();
         let db_path = temp_dir.path().join("main.db");

@@ -4620,6 +4620,17 @@ pub fn op_transaction_inner(
         );
     }
     if *db == crate::TEMP_DB_ID {
+        // RomeDB: BEGIN IMMEDIATE, EXCLUSIVE and CONCURRENT name every open database, but
+        // they write to none of them. A temp database that does not exist holds nothing to
+        // lock, and creating it costs a directory, three files and two syncs. The first
+        // statement that uses it creates it and starts its transaction, as after a plain BEGIN.
+        if *tx_mode != TransactionMode::Read
+            && !program.write_databases.get(*db)
+            && program.connection.temp.database.read().is_none()
+        {
+            state.pc += 1;
+            return Ok(InsnFunctionStepResult::Step);
+        }
         program.connection.ensure_temp_database()?;
     }
     let pager = pager_for_db(program, pager, *db)?;

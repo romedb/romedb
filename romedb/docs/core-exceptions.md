@@ -7,6 +7,20 @@ below tracks upstream replacement candidates; no patch is removed from the
 existing pinned engine merely because a newer upstream revision contains a fix.
 No automatic removal or periodic monitoring is configured.
 
+## BEGIN does not create an unused temp database (2026-12-26)
+
+`BEGIN IMMEDIATE`, `EXCLUSIVE` and `CONCURRENT` open a transaction on every open database, and
+`op_transaction_inner` in `core/vdbe/execute.rs` created the temp database for it when there was
+none: a directory, three files and two syncs. RomeDB Cloud uses a new connection for each
+request, so every write paid that, about 10 ms on this computer's disk.
+
+The step is now skipped when no temp database exists and the statement itself does not write to
+it. The first statement that uses a temp object creates the database and starts its
+transaction, as after a plain `BEGIN`. The bytecode is unchanged.
+
+Keep this exception until upstream does the same. The regression is
+`test_begin_does_not_create_an_unused_temp_database` in `core/connection.rs`.
+
 ## A read that ends does not refuse a write (2026-12-24)
 
 A transaction is `Preparing` for a moment while it commits, also when it wrote nothing. A
