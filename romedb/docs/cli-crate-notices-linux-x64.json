@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "target": "x86_64-unknown-linux-gnu",
-  "inventorySha256": "f05a43245e374f70cbbd8e4da754af1ff753aacff07954ea5a090b5f72499402",
+  "inventorySha256": "21fefa93bc5e333c59975809f43e266e3a39326b5c382d36e032b4fc9b1f2cac",
   "scope": "Checksummed crate archive notice candidates; not complete notices or linked-binary evidence",
   "packages": [
     {
@@ -2536,6 +2536,25 @@
       ]
     },
     {
+      "name": "libmimalloc-sys",
+      "version": "0.1.43",
+      "status": "archive_verified",
+      "archiveSha256": "bf88cd67e9de251c1781dbe2f641a1a3ad66eaae831b8a2c38fbdc5ddae16d4d",
+      "declaredLicenseFile": null,
+      "noticeCandidates": [
+        {
+          "path": "LICENSE.txt",
+          "bytes": 1055,
+          "sha256": "a08554fab028af3af047e8588d32d019662c1b1bf07959a195a2f75fe340726b"
+        },
+        {
+          "path": "c_src/mimalloc/LICENSE",
+          "bytes": 1096,
+          "sha256": "82ade5d7d9b029044b5fbbc326207fc47c2d44ee4dd71e8a559c36d728217de9"
+        }
+      ]
+    },
+    {
       "name": "libsqlite3-sys",
       "version": "0.39.1",
       "status": "archive_verified",
@@ -2811,6 +2830,20 @@
           "path": "LICENSE",
           "bytes": 11358,
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ]
+    },
+    {
+      "name": "mimalloc",
+      "version": "0.1.47",
+      "status": "archive_verified",
+      "archiveSha256": "b1791cbe101e95af5764f06f20f6760521f7158f69dbf9d6baf941ee1bf6bc40",
+      "declaredLicenseFile": null,
+      "noticeCandidates": [
+        {
+          "path": "LICENSE.txt",
+          "bytes": 1055,
+          "sha256": "a08554fab028af3af047e8588d32d019662c1b1bf07959a195a2f75fe340726b"
         }
       ]
     },
@@ -3654,22 +3687,22 @@
     },
     {
       "name": "romedb-cli",
-      "version": "0.2.39",
+      "version": "0.2.40",
       "status": "workspace_source_requires_separate_review"
     },
     {
       "name": "romedb-service",
-      "version": "0.2.39",
+      "version": "0.2.40",
       "status": "workspace_source_requires_separate_review"
     },
     {
       "name": "romedb",
-      "version": "0.2.39",
+      "version": "0.2.40",
       "status": "workspace_source_requires_separate_review"
     },
     {
       "name": "romeql-parser",
-      "version": "0.2.39",
+      "version": "0.2.40",
       "status": "workspace_source_requires_separate_review"
     },
     {

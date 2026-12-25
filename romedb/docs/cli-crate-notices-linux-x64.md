@@ -4,7 +4,7 @@ Generated from the pinned Cargo dependency inventory and checksummed source arch
 
 This is a partial notice collection. It supplements LICENSE.md and THIRD_PARTY_NOTICES.md. Inline attributions, unconventional filenames and other bundled components require further review before a complete distribution-notice claim.
 
-Target: `x86_64-unknown-linux-gnu`. Cargo.lock SHA-256: `1570214a8be01a2bdcad5d059634fc53f01fe8883b49ccc596d81708a0e0e883`.
+Target: `x86_64-unknown-linux-gnu`. Cargo.lock SHA-256: `95ee21b27a99e58f026c38cb59715c578a1e338180ab01d945d3bbeb4ac65fcb`.
 
 ## Packages without collected archive or supplemental texts
 
@@ -556,6 +556,10 @@ Target: `x86_64-unknown-linux-gnu`. Cargo.lock SHA-256: `1570214a8be01a2bdcad5d0
 ### libm 0.2.11
 - `LICENSE.txt`: [source text 3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7](#text-3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7)
 
+### libmimalloc-sys 0.1.43
+- `LICENSE.txt`: [source text a08554fab028af3af047e8588d32d019662c1b1bf07959a195a2f75fe340726b](#text-a08554fab028af3af047e8588d32d019662c1b1bf07959a195a2f75fe340726b)
+- `c_src/mimalloc/LICENSE`: [source text 82ade5d7d9b029044b5fbbc326207fc47c2d44ee4dd71e8a559c36d728217de9](#text-82ade5d7d9b029044b5fbbc326207fc47c2d44ee4dd71e8a559c36d728217de9)
+
 ### libsqlite3-sys 0.39.1
 - `LICENSE`: [source text c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f](#text-c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f)
 
@@ -614,6 +618,9 @@ Target: `x86_64-unknown-linux-gnu`. Cargo.lock SHA-256: `1570214a8be01a2bdcad5d0
 
 ### miette 7.6.0
 - `LICENSE`: [source text cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30](#text-cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30)
+
+### mimalloc 0.1.47
+- `LICENSE.txt`: [source text a08554fab028af3af047e8588d32d019662c1b1bf07959a195a2f75fe340726b](#text-a08554fab028af3af047e8588d32d019662c1b1bf07959a195a2f75fe340726b)
 
 ### minimal-lexical 0.2.1
 - `LICENSE-APACHE`: [source text 8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90](#text-8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90)
@@ -795,16 +802,16 @@ Target: `x86_64-unknown-linux-gnu`. Cargo.lock SHA-256: `1570214a8be01a2bdcad5d0
 - `LICENSE-APACHE`: [source text a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2](#text-a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2)
 - `LICENSE-MIT`: [source text 42d3bf7e7d4d49d72c0555d14ed99c3ee7ce9ce3cbffbc38bbafe8c103f50969](#text-42d3bf7e7d4d49d72c0555d14ed99c3ee7ce9ce3cbffbc38bbafe8c103f50969)
 
-### romedb-cli 0.2.39
+### romedb-cli 0.2.40
 - Workspace `LICENSE.md`: [source text b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5](#text-b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5)
 
-### romedb-service 0.2.39
+### romedb-service 0.2.40
 - Workspace `LICENSE.md`: [source text b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5](#text-b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5)
 
-### romedb 0.2.39
+### romedb 0.2.40
 - Workspace `LICENSE.md`: [source text b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5](#text-b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5)
 
-### romeql-parser 0.2.39
+### romeql-parser 0.2.40
 - Workspace `LICENSE.md`: [source text b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5](#text-b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5)
 
 ### rquickjs-core 0.15.0
@@ -11837,6 +11844,32 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+<a id="text-82ade5d7d9b029044b5fbbc326207fc47c2d44ee4dd71e8a559c36d728217de9"></a>
+
+## Source text 82ade5d7d9b029044b5fbbc326207fc47c2d44ee4dd71e8a559c36d728217de9
+
+MIT License
+
+Copyright (c) 2018-2025 Microsoft Corporation, Daan Leijen
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 <a id="text-83c1763356e822adde0a2cae748d938a73fdc263849ccff6b27776dff213bd32"></a>
 
 ## Source text 83c1763356e822adde0a2cae748d938a73fdc263849ccff6b27776dff213bd32
@@ -13781,6 +13814,36 @@ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
 ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+<a id="text-a08554fab028af3af047e8588d32d019662c1b1bf07959a195a2f75fe340726b"></a>
+
+## Source text a08554fab028af3af047e8588d32d019662c1b1bf07959a195a2f75fe340726b
+
+Copyright 2019 Octavian Oncescu
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 <a id="text-a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"></a>
 

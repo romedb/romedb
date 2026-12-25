@@ -1,7 +1,7 @@
 {
-  "reviewed_at": "2026-12-24T14:08:04.671073+00:00",
-  "source_commit": "b42bbff5e555785da0907981c7af2fa77cf6cb4a",
-  "cargo_lock_sha256": "1570214a8be01a2bdcad5d059634fc53f01fe8883b49ccc596d81708a0e0e883",
+  "reviewed_at": "2026-12-25T13:38:40.692268+00:00",
+  "source_commit": "4b78d7ca292d7d9a864a6e74a68127a12b41f00e",
+  "cargo_lock_sha256": "95ee21b27a99e58f026c38cb59715c578a1e338180ab01d945d3bbeb4ac65fcb",
   "advisory_database": {
     "repository": "https://github.com/RustSec/advisory-db.git",
     "commit": "bc59f0e1a3b483937cc168f612e1fee83e0216ec",
@@ -638,6 +638,10 @@
       "version": "0.2.11"
     },
     {
+      "name": "libmimalloc-sys",
+      "version": "0.1.43"
+    },
+    {
       "name": "libsqlite3-sys",
       "version": "0.39.1"
     },
@@ -700,6 +704,10 @@
     {
       "name": "miette-derive",
       "version": "7.6.0"
+    },
+    {
+      "name": "mimalloc",
+      "version": "0.1.47"
     },
     {
       "name": "minimal-lexical",
@@ -927,35 +935,35 @@
     },
     {
       "name": "romedb",
-      "version": "0.2.39"
+      "version": "0.2.40"
     },
     {
       "name": "romedb-c",
-      "version": "0.2.39"
+      "version": "0.2.40"
     },
     {
       "name": "romedb-cli",
-      "version": "0.2.39"
+      "version": "0.2.40"
     },
     {
       "name": "romedb-node",
-      "version": "0.2.39"
+      "version": "0.2.40"
     },
     {
       "name": "romedb-protocol",
-      "version": "0.2.39"
+      "version": "0.2.40"
     },
     {
       "name": "romedb-python",
-      "version": "0.2.39"
+      "version": "0.2.40"
     },
     {
       "name": "romedb-service",
-      "version": "0.2.39"
+      "version": "0.2.40"
     },
     {
       "name": "romeql-parser",
-      "version": "0.2.39"
+      "version": "0.2.40"
     },
     {
       "name": "rquickjs",
