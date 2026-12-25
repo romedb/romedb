@@ -1,4 +1,12 @@
-# Dependency security review for 0.2.39
+# Dependency security review for 0.2.40
+Reviewed 2026-12-25 for the Linux x64 0.2.40 candidate. The exact lockfile scan
+covers 364 package/version identities against the RustSec advisory database at
+`bc59f0e1a3b483937cc168f612e1fee83e0216ec` (1,691 advisories) using the pinned
+`cargo-audit 0.22.2` binary. It found no vulnerabilities and the same accepted informational finding as 0.2.39 (RUSTSEC-2026-0543).
+
+Two shipping packages are new since 0.2.39: `mimalloc` 0.1.47 and `libmimalloc-sys` 0.1.43 (MIT), the memory allocator of the Node module and of the command line. The nine RomeDB workspace packages move to 0.2.40. No other shipping package changed.
+
+## Dependency security review for 0.2.39
 Reviewed 2026-12-24 for the Linux x64 0.2.39 candidate. The exact lockfile scan
 covers 362 package/version identities against the RustSec advisory database at
 `bc59f0e1a3b483937cc168f612e1fee83e0216ec` (1,691 advisories) using the pinned

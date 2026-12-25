@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "target": "x86_64-unknown-linux-gnu",
-  "inventorySha256": "1a78ac895837c44f4697ea33ea7b0b805c9befb05cea5334986699a20c2befbb",
+  "inventorySha256": "084e7a6bbf95b0d5661cc4dcbe5d465b4cb93de67c34e72c2ccc9ec0b4720651",
   "scope": "Checksummed crate archive notice candidates; not complete notices or linked-binary evidence",
   "packages": [
     {
@@ -2107,6 +2107,25 @@
       ]
     },
     {
+      "name": "libmimalloc-sys",
+      "version": "0.1.43",
+      "status": "archive_verified",
+      "archiveSha256": "bf88cd67e9de251c1781dbe2f641a1a3ad66eaae831b8a2c38fbdc5ddae16d4d",
+      "declaredLicenseFile": null,
+      "noticeCandidates": [
+        {
+          "path": "LICENSE.txt",
+          "bytes": 1055,
+          "sha256": "a08554fab028af3af047e8588d32d019662c1b1bf07959a195a2f75fe340726b"
+        },
+        {
+          "path": "c_src/mimalloc/LICENSE",
+          "bytes": 1096,
+          "sha256": "82ade5d7d9b029044b5fbbc326207fc47c2d44ee4dd71e8a559c36d728217de9"
+        }
+      ]
+    },
+    {
       "name": "link-cplusplus",
       "version": "1.0.12",
       "status": "archive_verified",
@@ -2354,6 +2373,20 @@
           "path": "LICENSE",
           "bytes": 11358,
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ]
+    },
+    {
+      "name": "mimalloc",
+      "version": "0.1.47",
+      "status": "archive_verified",
+      "archiveSha256": "b1791cbe101e95af5764f06f20f6760521f7158f69dbf9d6baf941ee1bf6bc40",
+      "declaredLicenseFile": null,
+      "noticeCandidates": [
+        {
+          "path": "LICENSE.txt",
+          "bytes": 1055,
+          "sha256": "a08554fab028af3af047e8588d32d019662c1b1bf07959a195a2f75fe340726b"
         }
       ]
     },
@@ -3181,17 +3214,17 @@
     },
     {
       "name": "romedb-node",
-      "version": "0.2.39",
+      "version": "0.2.40",
       "status": "workspace_source_requires_separate_review"
     },
     {
       "name": "romedb",
-      "version": "0.2.39",
+      "version": "0.2.40",
       "status": "workspace_source_requires_separate_review"
     },
     {
       "name": "romeql-parser",
-      "version": "0.2.39",
+      "version": "0.2.40",
       "status": "workspace_source_requires_separate_review"
     },
     {
