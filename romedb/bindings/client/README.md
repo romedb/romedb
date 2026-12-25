@@ -414,6 +414,11 @@ once. An HTTP error reply with a
 without a database reply keeps the underlying error as `ClientError.cause`, for
 example a `fetch failed` TypeError with `ECONNREFUSED`.
 
+While RomeDB Cloud moves a database to another server, it refuses requests with 409 for
+some seconds. The client sends such a request again by itself until its `timeoutMs` is
+nearly over; a write keeps its request ID, so it commits once. If the move takes longer,
+the call fails with `RDB_CONFLICT`: use a longer `timeoutMs`, or pass the write to `recover`.
+
 `rql.sequenceKnown` is `true` once a reply has given the current sequence. `rql.cloud`
 tells a Cloud database from a local service. A write cancelled after it was sent stays
 unknown until a receipt confirms it. Cloud capabilities are marked as documented,

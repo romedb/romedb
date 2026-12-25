@@ -172,9 +172,9 @@ romedb cloud import cancel ORGANIZATION_UUID IMPORT_UUID --confirm
 
 Make a consistent SQLite backup/export first. Copying an open main database file
 may omit committed WAL changes. The client accepts a regular file from 4 KiB to
-10 GB, aligned to 4 KiB, with a SQLite header; the service performs authoritative
+20 GB, aligned to 4 KiB, with a SQLite header; the service performs authoritative
 integrity, schema and native compatibility checks before publication. These limits
-do not promise successful execution of a 10 GB source on every serving plan.
+do not promise successful execution of a 20 GB source on every serving plan.
 
 `start` hashes bounded 8 MiB chunks and atomically creates the explicit journal
 without overwriting an existing file. It syncs both the file and parent directory
