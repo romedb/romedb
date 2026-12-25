@@ -683,6 +683,37 @@ test('a Cloud queue refusal is retried once; other 503 responses are not', async
   await db.close();
 });
 
+test('a request that a moving database refuses is sent again until its time is over', async () => {
+  const moving = () => new Response(JSON.stringify({ error: 'The database is moving to another server', code: 'database_moving' }), { status: 409, headers: { 'content-type': 'application/json', 'retry-after': '0' } });
+  const bodies = [];
+  let refusals = 3;
+  const db = await connect({ url: 'http://localhost:4321', token: 'test', fetch: async (_url, options) => {
+    if (options.method === 'GET') return json(details(0));
+    bodies.push(options.body);
+    if (refusals-- > 0) return moving();
+    const request = JSON.parse(options.body);
+    return json({ requestId: request.requestId, sequence: 1, results: [result()] });
+  } });
+  await db.writeAtomic([{ sql: 'INSERT INTO t VALUES (1)' }]);
+  assert.equal(bodies.length, 4);
+  assert.equal(new Set(bodies).size, 1, 'the same request ID each time');
+
+  refusals = Infinity;
+  await assert.rejects(db.read([{ sql: 'SELECT 1' }], { timeoutMs: 1800 }), error => error.status === 409 && error.code === 'RDB_CONFLICT' && error.retryAfterMs === 0);
+  await assert.rejects(db.read([{ sql: 'SELECT 1' }], { signal: AbortSignal.timeout(100) }), error => error.code === 'RDB_CANCELLED');
+  await db.close();
+
+  let posts = 0;
+  const other = await connect({ url: 'http://localhost:4321', token: 'test', fetch: async (_url, options) => {
+    if (options.method === 'GET') return json(details(0));
+    posts++;
+    return json({ error: 'sequence conflict' }, 409);
+  } });
+  await assert.rejects(other.read([{ sql: 'SELECT 1' }]), error => error.status === 409);
+  assert.equal(posts, 1, 'another conflict is not sent again');
+  await other.close();
+});
+
 test('a loopback organization URL negotiates a local service and keeps Cloud running locally as Cloud', async () => {
   const id = '22222222-2222-4222-8222-222222222222';
   const local = `http://127.0.0.1:4321/v1/organizations/11111111-1111-4111-8111-111111111111/databases/${id}`;

@@ -352,6 +352,13 @@ class RemoteDatabase {
         await pause(queueRetryDelay(response), controller.signal);
         response = await send();
       }
+      while (await movingRefused(response)) {
+        // Wait only while enough time is left for the answer; else the caller gets the refusal.
+        const delay = Math.max(MOVE_RETRY_MS, Math.min(retryAfter(response.headers.get('retry-after')) ?? 0, 2000));
+        if (Date.now() + delay + MOVE_RETRY_MS >= place.expires) break;
+        await pause(delay, controller.signal);
+        response = await send();
+      }
       status = response.status;
       if (response.type === 'opaqueredirect' || (status >= 300 && status < 400)) {
         await response.body?.cancel().catch(() => {});
@@ -594,6 +601,13 @@ function preparedQueryVersion(prepared) { return prepared.version === 1 ? 2 : pr
 async function queueRefused(response) {
   if (response.status !== 503) return false;
   try { return /^query_queue_[a-z_]{1,40}$/.test((await response.clone().json())?.code ?? ''); } catch { return false; }
+}
+// While Cloud moves a database to another server it refuses requests for some seconds with
+// 409 database_moving. Nothing ran, and a write keeps its request ID, so it can be sent again.
+const MOVE_RETRY_MS = 500;
+async function movingRefused(response) {
+  if (response.status !== 409) return false;
+  try { return (await response.clone().json())?.code === 'database_moving'; } catch { return false; }
 }
 function queueRetryDelay(response) {
   const header = response.headers.get('retry-after');

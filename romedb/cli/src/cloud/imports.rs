@@ -33,7 +33,7 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 fn valid_size(size: u64) -> bool {
-    (4096..=10_000_000_000).contains(&size) && size % 4096 == 0
+    (4096..=20_000_000_000).contains(&size) && size % 4096 == 0
 }
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -56,7 +56,7 @@ impl Snapshot {
         let size = meta.len();
         if !meta.is_file() || !valid_size(size) {
             return Err(
-                "Choose a regular SQLite snapshot, 4 KiB to 10 GB, aligned to 4 KiB".into(),
+                "Choose a regular SQLite snapshot, 4 KiB to 20 GB, aligned to 4 KiB".into(),
             );
         }
         let mut header = [0; 16];
