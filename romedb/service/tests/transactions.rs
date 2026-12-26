@@ -780,6 +780,34 @@ fn requests_use_the_raised_size_statement_and_row_limits() {
 }
 
 #[test]
+fn no_write_is_refused_because_others_publish_first() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = Arc::new(DatabaseService::create(&directory.path().join("app.romedb")).unwrap());
+    query(
+        &service,
+        "setup",
+        &["CREATE TABLE items (id INTEGER PRIMARY KEY, writer INTEGER)"],
+    );
+    std::thread::scope(|scope| {
+        for writer in 0..8 {
+            let service = &service;
+            scope.spawn(move || {
+                for count in 0..25 {
+                    let id = format!("writer_{writer}_{count}");
+                    let sql = format!("INSERT INTO items (writer) VALUES ({writer})");
+                    let response = query(service, &id, &[&sql]);
+                    assert!(response["error"].is_null(), "{response}");
+                }
+            });
+        }
+    });
+    assert_eq!(
+        read(&service, "SELECT count(*) FROM items")["results"][0]["rows"][0][0]["value"],
+        "200"
+    );
+}
+
+#[test]
 fn a_waiting_schema_change_runs_before_later_writes() {
     let directory = tempfile::tempdir().unwrap();
     let service = Arc::new(DatabaseService::create(&directory.path().join("app.romedb")).unwrap());
