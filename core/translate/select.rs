@@ -675,6 +675,7 @@ fn prepare_one_select_plan(
                             exprs: group_by.exprs.into_iter().map(|expr| *expr).collect(),
                             sort_elided: false,
                             having: having_predicates,
+                            subquery_columns: Vec::new(),
                         });
                     } else {
                         // HAVING without GROUP BY: treat as ungrouped aggregation with filter
@@ -684,6 +685,7 @@ fn prepare_one_select_plan(
                             sort_elided: false,
                             exprs: vec![],
                             having: having_predicates,
+                            subquery_columns: Vec::new(),
                         });
                     }
                 }

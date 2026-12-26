@@ -1,0 +1,160 @@
+@database :memory:
+
+# HAVING and ORDER BY subqueries run after the rows are grouped. They can read
+# columns that the query does not select.
+
+setup rows {
+    CREATE TABLE t(id INTEGER PRIMARY KEY, g, d, e);
+    CREATE TABLE o(d, w);
+    INSERT INTO t VALUES(1,'a',1,7),(2,'a',1,7),(3,'b',2,8),(4,'c',3,9);
+    INSERT INTO o VALUES(1,10),(3,30);
+}
+
+@setup rows
+test subquery-after-grouping-exists {
+    SELECT g,count(*) FROM t GROUP BY g HAVING EXISTS(SELECT 1 FROM o WHERE o.d=t.d) ORDER BY 1;
+}
+expect {
+    a|2
+    c|1
+}
+
+@setup rows
+test subquery-after-grouping-not-exists {
+    SELECT g,count(*) FROM t GROUP BY g HAVING NOT EXISTS(SELECT 1 FROM o WHERE o.d=t.d) ORDER BY 1;
+}
+expect {
+    b|1
+}
+
+@setup rows
+test subquery-after-grouping-scalar {
+    SELECT g,count(*) FROM t GROUP BY g HAVING (SELECT w FROM o WHERE o.d=t.d)>5 ORDER BY 1;
+}
+expect {
+    a|2
+    c|1
+}
+
+@setup rows
+test subquery-after-grouping-in {
+    SELECT g,count(*) FROM t GROUP BY g HAVING g IN (SELECT t.g FROM o WHERE o.d=t.d) ORDER BY 1;
+}
+expect {
+    a|2
+    c|1
+}
+
+@setup rows
+test subquery-after-grouping-nested {
+    SELECT g,count(*) FROM t GROUP BY g HAVING EXISTS(SELECT 1 FROM o WHERE EXISTS(SELECT 1 FROM o p WHERE p.d=t.d AND p.d=o.d)) ORDER BY 1;
+}
+expect {
+    a|2
+    c|1
+}
+
+@setup rows
+test subquery-after-grouping-nested-rowid {
+    SELECT g,count(*) FROM t GROUP BY g HAVING EXISTS(SELECT 1 FROM o WHERE EXISTS(SELECT 1 FROM o p WHERE p.d=t.rowid-1)) ORDER BY 1;
+}
+expect {
+    c|1
+}
+
+@setup rows
+test subquery-after-grouping-from {
+    SELECT g,count(*) FROM t GROUP BY g HAVING EXISTS(SELECT 1 FROM (SELECT d x FROM o WHERE o.d=t.d) q) ORDER BY 1;
+}
+expect {
+    a|2
+    c|1
+}
+
+@setup rows
+test subquery-after-grouping-order {
+    SELECT g,count(*) FROM t GROUP BY g ORDER BY (SELECT w FROM o WHERE o.d=t.d) DESC,g;
+}
+expect {
+    c|1
+    a|2
+    b|1
+}
+
+@setup rows
+test subquery-after-grouping-two {
+    SELECT g,count(*) FROM t GROUP BY g HAVING EXISTS(SELECT 1 FROM o WHERE o.d=t.d AND t.e=7) ORDER BY 1;
+}
+expect {
+    a|2
+}
+
+@setup rows
+test subquery-after-grouping-join {
+    SELECT t.g,count(*) FROM t JOIN o ON o.d=t.d GROUP BY t.g HAVING EXISTS(SELECT 1 FROM o p WHERE p.w=o.w+0 AND p.d=t.e-6) ORDER BY 1;
+}
+expect {
+    a|2
+    c|1
+}
+
+@setup rows
+test subquery-after-grouping-limit {
+    SELECT g FROM t GROUP BY g HAVING EXISTS(SELECT 1 FROM o WHERE o.d=t.d) LIMIT 1 OFFSET 1;
+}
+expect {
+    c
+}
+
+@setup rows
+test subquery-after-grouping-only-count {
+    SELECT count(*) FROM t GROUP BY g HAVING EXISTS(SELECT 1 FROM o WHERE o.d=t.d) ORDER BY 1;
+}
+expect {
+    1
+    2
+}
+
+@setup rows
+test subquery-after-grouping-inner-agg {
+    SELECT g,count(*) FROM t GROUP BY g HAVING (SELECT count(*) FROM o WHERE o.d<=t.d)=2 ORDER BY 1;
+}
+expect {
+    c|1
+}
+
+@setup rows
+test subquery-after-grouping-rows-in-index-order {
+    CREATE INDEX t_g ON t(g);
+    SELECT g, count(*) FROM t GROUP BY g HAVING EXISTS(SELECT 1 FROM o WHERE o.d=t.d) ORDER BY g;
+}
+expect {
+    a|2
+    c|1
+}
+
+@setup rows
+test subquery-after-grouping-many-groups {
+    INSERT INTO t WITH RECURSIVE c(i) AS (SELECT 10 UNION ALL SELECT i+1 FROM c WHERE i<20000) SELECT i,i,i%5000,0 FROM c;
+    SELECT count(*), sum(g) FROM (SELECT g FROM t WHERE id>9 GROUP BY g HAVING EXISTS(SELECT 1 FROM o WHERE o.d=t.d));
+}
+expect {
+    6|45012
+}
+
+@setup rows
+test subquery-after-grouping-in-of-unselected-key {
+    SELECT count(*) FROM t GROUP BY g HAVING t.g IN (SELECT t.g FROM o WHERE o.d=t.d) ORDER BY g;
+}
+expect {
+    2
+    1
+}
+
+@setup rows
+test subquery-after-grouping-in-of-aggregate {
+    SELECT g FROM t GROUP BY g HAVING count(*) IN (SELECT o.d+1 FROM o WHERE o.d=t.d) ORDER BY g;
+}
+expect {
+    a
+}

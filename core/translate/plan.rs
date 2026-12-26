@@ -186,6 +186,8 @@ pub struct GroupBy {
     pub sort_elided: bool,
     /// having clause split into a vec at 'AND' boundaries.
     pub having: Option<Vec<ast::Expr>>,
+    /// Columns that subqueries read after the rows are grouped.
+    pub subquery_columns: Vec<ast::Expr>,
 }
 
 /// In a query plan, WHERE clause conditions and JOIN conditions are all folded into a vector of WhereTerm.
@@ -540,6 +542,27 @@ impl Plan {
         ids
     }
 
+    fn collect_columns_of_tables(&self, tables: &TableReferences, columns: &mut Vec<ast::Expr>) {
+        match self {
+            Plan::Select(plan) => plan.collect_columns_of_tables(tables, columns),
+            Plan::CompoundSelect {
+                left, right_most, ..
+            } => {
+                for (plan, _) in left {
+                    plan.collect_columns_of_tables(tables, columns);
+                }
+                right_most.collect_columns_of_tables(tables, columns);
+            }
+            Plan::RecursiveCte(plan) => {
+                plan.initial_query
+                    .collect_columns_of_tables(tables, columns);
+                plan.recursive_query
+                    .collect_columns_of_tables(tables, columns);
+            }
+            Plan::Delete(_) | Plan::Update(_) => {}
+        }
+    }
+
     /// Returns true if this plan or any of its subplans read from the given table.
     /// (Not for Delete/Update plans)
     fn reads_table(&self, database_id: usize, table_name: &str) -> bool {
@@ -826,6 +849,65 @@ impl SelectPlan {
                     Table::FromClauseSubquery(subquery) => plan_is_correlated(&subquery.plan),
                     _ => false,
                 })
+    }
+
+    pub fn find_columns_read_by_grouped_output_subqueries(&mut self) {
+        let Some(group_by) = &mut self.group_by else {
+            return;
+        };
+        group_by.subquery_columns.clear();
+        for subquery in &self.non_from_clause_subqueries {
+            if !matches!(subquery.eval_phase, SubqueryEvalPhase::GroupedOutput) {
+                continue;
+            }
+            if let SubqueryState::Unevaluated { plan: Some(plan) } = &subquery.state {
+                plan.collect_columns_of_tables(
+                    &self.table_references,
+                    &mut group_by.subquery_columns,
+                );
+            }
+        }
+    }
+
+    fn collect_columns_of_tables(&self, tables: &TableReferences, columns: &mut Vec<ast::Expr>) {
+        let mut add = |column: ast::Expr| {
+            if !columns.contains(&column) {
+                columns.push(column);
+            }
+        };
+        for outer_ref in self.table_references.outer_query_refs() {
+            let table = outer_ref.internal_id;
+            if tables.find_joined_table_by_internal_id(table).is_none() {
+                continue;
+            }
+            for column in outer_ref.col_used_mask.iter() {
+                add(ast::Expr::Column {
+                    database: None,
+                    table,
+                    column,
+                    is_rowid_alias: outer_ref
+                        .columns()
+                        .get(column)
+                        .is_some_and(|column| column.is_rowid_alias()),
+                });
+            }
+            if outer_ref.rowid_referenced {
+                add(ast::Expr::RowId {
+                    database: None,
+                    table,
+                });
+            }
+        }
+        for subquery in &self.non_from_clause_subqueries {
+            if let SubqueryState::Unevaluated { plan: Some(plan) } = &subquery.state {
+                plan.collect_columns_of_tables(tables, columns);
+            }
+        }
+        for joined_table in self.table_references.joined_tables() {
+            if let Table::FromClauseSubquery(subquery) = &joined_table.table {
+                subquery.plan.collect_columns_of_tables(tables, columns);
+            }
+        }
     }
 
     fn reads_table(&self, database_id: usize, table_name: &str) -> bool {

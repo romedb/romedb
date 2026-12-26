@@ -570,6 +570,7 @@ fn collect_non_aggregate_expressions<'a>(
         .map(|col| &col.expr)
         .chain(order_by.iter().map(|(e, _, _)| e.as_ref()))
         .chain(group_by.having.iter().flatten())
+        .chain(&group_by.subquery_columns)
     {
         collect_result_columns(expr, plan, &mut result_columns)?;
     }
@@ -634,7 +635,7 @@ fn collect_result_columns<'a>(
                 subquery_id, lhs, ..
             } => {
                 if is_deferred_grouped_output_subquery(plan, *subquery_id) {
-                    return Ok(WalkControl::SkipChildren);
+                    return Ok(WalkControl::Continue);
                 }
                 if let Some(ref lhs) = lhs {
                     let mut lhs_contains_agg = false;
@@ -1275,6 +1276,9 @@ pub fn group_by_emit_row_phase<'a>(
     }
 
     t_ctx.resolver.enable_expr_to_reg_cache();
+    t_ctx
+        .resolver
+        .keep_columns_of_group(&group_by.subquery_columns);
 
     // Disable constant optimization within the GROUP BY output subroutine.
     // Constants hoisted to the init section would cause the IfPos jump

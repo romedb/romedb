@@ -1003,3 +1003,42 @@ fn a_skipped_value_that_cannot_be_compared_does_not_matter_in_many_groups() {
     assert_eq!(rows[1090][1], Value::Null);
     assert_eq!(rows[1099][1], Value::String("n1099".into()));
 }
+
+#[test]
+fn subqueries_after_grouping_read_fields_that_are_not_selected() {
+    let db = Database::open(":memory:").unwrap();
+    let c = db.connect().unwrap();
+    q(&c, "CREATE TABLE sales");
+    q(&c, "CREATE TABLE managers");
+    for (id, region, code) in [(1, "east", 5), (2, "east", 5), (3, "west", 6)] {
+        q(
+            &c,
+            &format!("INSERT INTO sales {{id:sales:{id},region:'{region}',code:{code}}}"),
+        );
+    }
+    q(&c, "INSERT INTO managers {id:managers:1,code:5}");
+    for (having, expected) in [
+        (
+            "EXISTS (SELECT 1 FROM managers m WHERE m.code=sales.code)",
+            2,
+        ),
+        (
+            "NOT EXISTS (SELECT 1 FROM managers m WHERE m.code=sales.code)",
+            1,
+        ),
+        (
+            "(SELECT count(*) FROM managers m WHERE m.code=sales.code) = 1",
+            2,
+        ),
+    ] {
+        assert_eq!(
+            q(
+                &c,
+                &format!("SELECT count(*) AS n FROM sales GROUP BY region HAVING {having}")
+            )
+            .rows,
+            vec![vec![Value::Integer(expected)]],
+            "{having}"
+        );
+    }
+}

@@ -250,7 +250,13 @@ estimate passes the limit stops with an interrupt before COMMIT, like the mutati
 Keep it until upstream can limit the log size of a transaction before its commit; the
 register has the regressions.
 
-Newest patches (2026-12-26, second set): **GROUP BY without sorting every row**
+Newest patch (2026-12-26): **subqueries after grouping read columns that are not selected**,
+`find_columns_read_by_grouped_output_subqueries` in `core/translate/plan.rs` and
+`Resolver::columns_of_group` in `core/translate/emitter/mod.rs`. `HAVING EXISTS(...)` found no
+groups when its subquery read a column that the query does not select. The register has the
+regressions.
+
+Newer patches (2026-12-26, second set): **GROUP BY without sorting every row**
 (`core/vdbe/group_table.rs`, `plan_group_table` in `core/translate/group_by.rs`), **cursors look
 up their table once** (`tables_with_root_page` in `core/mvcc/database/mod.rs`, `btree_readable`
 in `core/mvcc/cursor.rs`), **optimized builds keep hash joins in memory** (`core/build.rs`), **the

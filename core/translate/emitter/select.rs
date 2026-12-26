@@ -82,6 +82,7 @@ pub fn emit_query<'a>(
 ) -> Result<usize> {
     let after_main_loop_label = program.allocate_label();
     t_ctx.label_main_loop_end = Some(after_main_loop_label);
+    plan.find_columns_read_by_grouped_output_subqueries();
 
     // Register parameters from EXISTS subquery result columns that were dropped
     // during semi/anti-join unnesting. No code is emitted for these, but the
