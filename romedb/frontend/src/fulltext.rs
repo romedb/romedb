@@ -669,14 +669,19 @@ impl Connection {
         let best = |window: usize| {
             format!("SELECT id,fts_score({columns},{query}) AS score FROM {storage} WHERE fts_match({columns},{query}) ORDER BY score DESC LIMIT {window}")
         };
-        self.require_native_text_search(&best(limit + 1))?;
         if crate::graph::explaining() {
+            self.require_native_text_search(&best(limit))?;
             return Ok(format!("WITH __romedb_text_hits AS MATERIALIZED ({}) SELECT id,score FROM __romedb_text_hits ORDER BY score DESC,id LIMIT {limit}", best(limit)));
         }
         let mut window = limit * 2 + 16;
         let mut hits = loop {
             let mut hits = self
-                .run_customer(&best(window), &[])?
+                .run_customer_checked(&best(window), &[], |statement| {
+                    if statement.queries_index_method() {
+                        return Ok(());
+                    }
+                    Err(not_native())
+                })?
                 .iter()
                 .map(|row| text_hit(row))
                 .collect::<Result<Vec<_>>>()?;
@@ -692,10 +697,7 @@ impl Connection {
         }
         let values = hits
             .iter()
-            .map(|(id, score)| {
-                let id = id.iter().map(|b| format!("{b:02x}")).collect::<String>();
-                format!("(x'{id}',{score:?})")
-            })
+            .map(|(id, score)| format!("({},{score:?})", crate::blob_literal(id)))
             .collect::<Vec<_>>()
             .join(",");
         Ok(format!("WITH __romedb_text_hits(id,score) AS MATERIALIZED (VALUES {values}) SELECT id,score FROM __romedb_text_hits ORDER BY score DESC,id"))
@@ -703,7 +705,7 @@ impl Connection {
     fn require_native_text_search(&self, sql: &str) -> Result<()> {
         let plan = self.run(&format!("EXPLAIN QUERY PLAN {sql}"), &[])?;
         if !plan.iter().any(|row| matches!(row.last(), Some(EngineValue::Text(t)) if t.as_str() == "QUERY INDEX METHOD fts")) {
-            return Err(Error::Storage("full-text query did not select its native index".into()));
+            return Err(not_native());
         }
         Ok(())
     }
@@ -827,6 +829,10 @@ fn parse_weights(text: &str, paths: &[Vec<String>]) -> Result<Vec<Weight>> {
         .into_iter()
         .map(|w| Weight(w.unwrap_or(1.0)))
         .collect())
+}
+
+fn not_native() -> Error {
+    Error::Storage("full-text query did not select its native index".into())
 }
 
 fn text_hit(row: &[EngineValue]) -> Result<(Vec<u8>, f64)> {

@@ -626,6 +626,18 @@ fn text(value: &str) -> EngineValue {
 fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
+/// `bytes` as an SQL literal. Results of a search or a graph walk can have thousands.
+pub(crate) fn blob_literal(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut literal = String::with_capacity(bytes.len() * 2 + 3);
+    literal.push_str("x'");
+    for byte in bytes {
+        literal.push(DIGITS[usize::from(byte >> 4)] as char);
+        literal.push(DIGITS[usize::from(byte & 15)] as char);
+    }
+    literal.push('\'');
+    literal
+}
 fn canonical(name: &str) -> Result<String> {
     if name.is_empty()
         || name.contains('\0')

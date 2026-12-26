@@ -866,6 +866,18 @@ impl Value {
         }
     }
 
+    /// Text and blobs stay in this value, for a function that only reads them.
+    pub(crate) fn lend_ffi(&self) -> turso_ext::LentValue<'_> {
+        use turso_ext::LentValue;
+        match self {
+            Self::Null => LentValue::Null,
+            Self::Numeric(Numeric::Integer(i)) => LentValue::Integer(*i),
+            Self::Numeric(Numeric::Float(fl)) => LentValue::Float(f64::from(*fl)),
+            Self::Text(text) => LentValue::Text(text.as_str()),
+            Self::Blob(blob) => LentValue::Blob(blob),
+        }
+    }
+
     pub(crate) fn from_ffi_ref(v: &ExtValue) -> Result<Self> {
         match v.value_type() {
             ExtValueType::Null => Ok(Value::Null),

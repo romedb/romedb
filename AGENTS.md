@@ -250,7 +250,13 @@ estimate passes the limit stops with an interrupt before COMMIT, like the mutati
 Keep it until upstream can limit the log size of a transaction before its commit; the
 register has the regressions.
 
-Newest patch (2026-12-24): **a read that ends does not refuse a write**,
+Newest patches (2026-12-26): **scalar functions borrow their arguments** (`LentValues` in
+`extensions/core/src/types.rs`, used by `op_function`), **scans skip the version lookup when no
+row has versions** (`query_btree_version_is_valid` in `core/mvcc/database/mod.rs`) and **a
+statement tells which index it uses** (`Statement::queries_index_method` and `seeks_index` in
+`core/statement.rs`). The register has the reasons and the regressions.
+
+Newer patch (2026-12-24): **a read that ends does not refuse a write**,
 `Transaction::ends_without_writes` and `has_preparing_tx_other_than` in
 `core/mvcc/database/mod.rs`. A transaction that commits without writes no longer counts as
 one that prepares, so a write that starts at that moment does not fail with `Busy`. Keep it

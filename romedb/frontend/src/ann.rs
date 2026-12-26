@@ -5,6 +5,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashSet};
 use usearch::{Index as Graph, IndexOptions, MetricKind, ScalarKind};
 
 const FORMAT: &str = "usearch-2.26.2-f32-v1";
@@ -26,6 +28,14 @@ impl Default for VectorIndexOptions {
     }
 }
 const CHECKPOINT_EVENTS: usize = 1024;
+/// Vectors that one thread adds before the others join. The first vectors decide how well
+/// the rest of the graph is connected.
+const FIRST_NODES: usize = 1024;
+/// Vectors that each thread adds between two checks for an interrupt.
+const NODES_PER_THREAD: usize = 128;
+const MAX_BUILD_THREADS: usize = 8;
+/// Times that lost vectors are added again before the graph is built by one thread.
+const MAX_REPAIRS: usize = 8;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
@@ -218,6 +228,109 @@ fn snapshot(graph: &Graph) -> Result<Vec<u8>> {
     let mut bytes = vec![0; graph.serialized_length()];
     graph.save_to_buffer(&mut bytes).map_err(native)?;
     Ok(bytes)
+}
+fn build_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |threads| threads.get().min(MAX_BUILD_THREADS))
+}
+/// Adds distinct nodes from several threads. The graph locks the nodes that it changes.
+/// Vectors that are added at the same moment do not see each other, and similar ones can end
+/// up without a link to them: call [`reach_every_node`] after the last ones. Neighbors in a
+/// table are often similar, so they are added in another order.
+fn add_together(
+    graph: &Graph,
+    mut nodes: Vec<(u64, Vec<f32>)>,
+    threads: usize,
+    boundary: impl Fn() -> Result<()>,
+) -> Result<()> {
+    if threads > 1 {
+        nodes.sort_by_cached_key(|(node, _)| Sha256::digest(node.to_le_bytes()));
+    }
+    let add = |nodes: &[(u64, Vec<f32>)]| {
+        nodes
+            .iter()
+            .try_for_each(|(node, values)| graph.add(*node, values).map_err(native))
+    };
+    for nodes in nodes.chunks(threads * NODES_PER_THREAD) {
+        boundary()?;
+        let (first, others) = nodes.split_at(NODES_PER_THREAD.min(nodes.len()));
+        std::thread::scope(|scope| {
+            let others: Vec<_> = others
+                .chunks(NODES_PER_THREAD)
+                .map(|nodes| scope.spawn(move || add(nodes)))
+                .collect();
+            let mut result = add(first);
+            for other in others {
+                let added = other
+                    .join()
+                    .unwrap_or_else(|_| Err(stored("a build thread stopped")));
+                result = result.and(added);
+            }
+            result
+        })?;
+    }
+    Ok(())
+}
+/// Makes sure that a search can get to each of `nodes`, which are all nodes of the graph.
+fn reach_every_node(
+    config: &Config,
+    graph: Graph,
+    nodes: &[u64],
+    boundary: impl Fn() -> Result<()>,
+) -> Result<Graph> {
+    let mut values = vec![0f32; config.dimensions];
+    for _ in 0..MAX_REPAIRS {
+        boundary()?;
+        let lost = lost_nodes(&graph, nodes)?;
+        if lost.is_empty() {
+            return Ok(graph);
+        }
+        for node in lost {
+            boundary()?;
+            graph.get(node, &mut values).map_err(native)?;
+            graph.remove(node).map_err(native)?;
+            graph.add(node, &values).map_err(native)?;
+        }
+    }
+    build_again(config, &graph, nodes, boundary)
+}
+/// The nodes that at least one of three searches cannot get to. The searches accept no node,
+/// so each goes on until it has seen all that it can get to.
+fn lost_nodes(graph: &Graph, nodes: &[u64]) -> Result<BTreeSet<u64>> {
+    let mut lost = BTreeSet::new();
+    let mut values = vec![0f32; graph.dimensions()];
+    let starts = [nodes.first(), nodes.get(nodes.len() / 2), nodes.last()];
+    for start in starts.into_iter().flatten() {
+        graph.get(*start, &mut values).map_err(native)?;
+        let unseen = RefCell::new(nodes.iter().copied().collect::<HashSet<u64>>());
+        graph
+            .filtered_search(&values, 1, |node| {
+                unseen.borrow_mut().remove(&node);
+                false
+            })
+            .map_err(native)?;
+        lost.extend(unseen.into_inner());
+    }
+    Ok(lost)
+}
+/// The same nodes in a graph that one thread builds.
+fn build_again(
+    config: &Config,
+    graph: &Graph,
+    nodes: &[u64],
+    boundary: impl Fn() -> Result<()>,
+) -> Result<Graph> {
+    let mut values = vec![0f32; config.dimensions];
+    let mut rebuilt = config.graph()?;
+    crate::ann_distance::use_wide_registers(&mut rebuilt)?;
+    rebuilt
+        .reserve_capacity_and_threads(nodes.len().max(1), 1)
+        .map_err(native)?;
+    for node in nodes {
+        boundary()?;
+        graph.get(*node, &mut values).map_err(native)?;
+        rebuilt.add(*node, &values).map_err(native)?;
+    }
+    Ok(rebuilt)
 }
 impl Connection {
     pub(crate) fn discard_ann_cache(&self, index: &Index) -> Result<()> {
@@ -512,14 +625,17 @@ impl Connection {
         }
         let mut graph = index.config()?.graph()?;
         crate::ann_distance::use_wide_registers(&mut graph)?;
+        let threads = build_threads();
         let count = self.run(
             &format!("SELECT count(*) FROM {}", quote(&collection.storage)),
             &[],
         )?;
         graph
-            .reserve_capacity_and_threads((integer(&count[0][0])? as usize).max(1), 1)
+            .reserve_capacity_and_threads((integer(&count[0][0])? as usize).max(1), threads)
             .map_err(native)?;
+        let mut added = Vec::new();
         self.document_batches(collection, crate::INDEX_BUILD_ROWS, budget, |documents| {
+            let mut nodes = Vec::with_capacity(documents.len());
             for doc in documents {
                 self.ann_boundary()?;
                 let key = index.document_keys(doc)?.remove(0);
@@ -537,14 +653,19 @@ impl Connection {
                 if let Some(value) = crate::path_value(doc, &index.path)? {
                     if !matches!(value, Value::Null) {
                         let values = index.config()?.components(value)?;
-                        graph
-                            .add(integer(&rows[0][0])? as u64, &values)
-                            .map_err(native)?;
+                        nodes.push((integer(&rows[0][0])? as u64, values));
                     }
                 }
             }
-            Ok(())
+            let threads = if graph.size() < FIRST_NODES {
+                1
+            } else {
+                threads
+            };
+            added.extend(nodes.iter().map(|(node, _)| *node));
+            add_together(&graph, nodes, threads, || self.ann_boundary())
         })?;
+        let graph = reach_every_node(index.config()?, graph, &added, || self.ann_boundary())?;
         let bytes = snapshot(&graph)?;
         let digest = Sha256::digest(&bytes).to_vec();
         self.run_index_maintenance(
@@ -630,12 +751,10 @@ impl Connection {
                     let [id, Value::Number(distance)] = row.as_slice() else {
                         return Err(stored("invalid ranked hit"));
                     };
-                    let id = id
-                        .encode()?
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<String>();
-                    Ok(format!("(x'{id}',{distance:?})"))
+                    Ok(format!(
+                        "({},{distance:?})",
+                        crate::blob_literal(&id.encode()?)
+                    ))
                 })
                 .collect::<Result<Vec<_>>>()?;
             format!("VALUES {}", rows.join(","))
@@ -689,6 +808,11 @@ impl Connection {
             }
             let values = index.config()?.components(query)?;
             let original_query = index.config()?.raw_components(query)?;
+            let query_length = original_query
+                .iter()
+                .map(|x| f64::from(*x).powi(2))
+                .sum::<f64>()
+                .sqrt();
             let filter = filter.map(|filter| filter.resolve(&table)).transpose()?;
             let allowed = filter
                 .as_ref()
@@ -729,21 +853,13 @@ impl Connection {
                     };
                     let point = index.config()?.raw_components(&Value::decode(vector)?)?;
                     let distance = if index.config()?.metric == "cosine" {
-                        let dot = point
-                            .iter()
-                            .zip(&original_query)
-                            .map(|(a, b)| *a as f64 * *b as f64)
-                            .sum::<f64>();
-                        let na = point
-                            .iter()
-                            .map(|x| (*x as f64).powi(2))
-                            .sum::<f64>()
-                            .sqrt();
-                        let nb = original_query
-                            .iter()
-                            .map(|x| (*x as f64).powi(2))
-                            .sum::<f64>()
-                            .sqrt();
+                        let (mut dot, mut squares) = (0f64, 0f64);
+                        for (a, b) in point.iter().zip(&original_query) {
+                            let a = f64::from(*a);
+                            dot += a * f64::from(*b);
+                            squares += a * a;
+                        }
+                        let (na, nb) = (squares.sqrt(), query_length);
                         (1.0 - dot / (na * nb)).clamp(0.0, 2.0)
                     } else {
                         point
@@ -775,6 +891,106 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn graphs_built_by_one_or_more_threads_find_the_nearest_vectors() {
+        const DIMENSIONS: usize = 24;
+        let mut state = 88_172_645_463_325_252u64;
+        let mut vector = || {
+            let mut values: Vec<f32> = (0..DIMENSIONS)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    (state >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+                })
+                .collect();
+            let length = values.iter().map(|x| x * x).sum::<f32>().sqrt();
+            values.iter_mut().for_each(|x| *x /= length);
+            values
+        };
+        let nodes: Vec<_> = (1..=1500u64).map(|node| (node, vector())).collect();
+        let queries: Vec<_> = (0..20).map(|_| vector()).collect();
+        let config = Config {
+            dimensions: DIMENSIONS,
+            metric: "cosine".into(),
+            format: FORMAT.into(),
+        };
+        for threads in [1, 3, 8] {
+            let mut graph = config.graph().unwrap();
+            crate::ann_distance::use_wide_registers(&mut graph).unwrap();
+            graph
+                .reserve_capacity_and_threads(nodes.len(), threads)
+                .unwrap();
+            let all: Vec<_> = nodes.iter().map(|(node, _)| *node).collect();
+            add_together(&graph, nodes.clone(), threads, || Ok(())).unwrap();
+            let graph = reach_every_node(&config, graph, &all, || Ok(())).unwrap();
+            assert_eq!(graph.size(), nodes.len());
+            let mut found = 0;
+            for query in &queries {
+                let mut exact: Vec<_> = nodes
+                    .iter()
+                    .map(|(node, v)| {
+                        let dot: f32 = v.iter().zip(query).map(|(a, b)| a * b).sum();
+                        (1.0 - dot, *node)
+                    })
+                    .collect();
+                exact.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let hits = graph.search(query, 10).unwrap().keys;
+                found += exact[..10]
+                    .iter()
+                    .filter(|(_, node)| hits.contains(node))
+                    .count();
+            }
+            assert!(found >= 198, "{threads} threads found {found} of 200");
+            let again = nodes[..threads * NODES_PER_THREAD].to_vec();
+            assert!(add_together(&graph, again, threads, || Ok(())).is_err());
+        }
+    }
+    #[test]
+    fn similar_vectors_added_at_the_same_moment_are_all_found() {
+        let nodes: Vec<_> = (0..3000u16)
+            .map(|n| (u64::from(n) + 1, vec![f32::from(n), 1.0]))
+            .collect();
+        let config = Config {
+            dimensions: 2,
+            metric: "l2".into(),
+            format: FORMAT.into(),
+        };
+        let all: Vec<_> = nodes.iter().map(|(node, _)| *node).collect();
+        for _ in 0..5 {
+            let graph = config.graph().unwrap();
+            graph.reserve_capacity_and_threads(nodes.len(), 8).unwrap();
+            for nodes in nodes.chunks(1000) {
+                add_together(&graph, nodes.to_vec(), 8, || Ok(())).unwrap();
+            }
+            let graph = reach_every_node(&config, graph, &all, || Ok(())).unwrap();
+            assert_eq!(graph.size(), nodes.len());
+            assert!(lost_nodes(&graph, &all).unwrap().is_empty());
+            let found = graph.search(&[0.0, 1.0], nodes.len()).unwrap().keys;
+            assert_eq!(found.len(), nodes.len());
+        }
+    }
+    #[test]
+    fn a_graph_can_be_built_again_from_its_own_vectors() {
+        let config = Config {
+            dimensions: 2,
+            metric: "l2".into(),
+            format: FORMAT.into(),
+        };
+        let graph = config.graph().unwrap();
+        graph.reserve_capacity_and_threads(300, 1).unwrap();
+        let nodes: Vec<u64> = (1..=300).collect();
+        for node in &nodes {
+            graph.add(*node, &[*node as f32, 1.0]).unwrap();
+        }
+        let again = build_again(&config, &graph, &nodes, || Ok(())).unwrap();
+        assert_eq!(again.size(), 300);
+        assert_eq!(again.search(&[7.2, 1.0], 2).unwrap().keys, [7, 8]);
+        assert!(lost_nodes(&again, &nodes).unwrap().is_empty());
+        assert!(build_again(&config, &graph, &nodes, || Err(stored("stop"))).is_err());
+        let empty = config.graph().unwrap();
+        assert!(reach_every_node(&config, empty, &[], || Ok(())).is_ok());
+    }
     #[test]
     fn ann_metadata_checksum_and_graph_audit_reject_corruption() {
         let db = crate::Database::open(":memory:").unwrap();

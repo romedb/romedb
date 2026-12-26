@@ -7,6 +7,41 @@ below tracks upstream replacement candidates; no patch is removed from the
 existing pinned engine merely because a newer upstream revision contains a fix.
 No automatic removal or periodic monitoring is configured.
 
+## Scalar functions borrow their arguments (2026-12-26)
+
+`op_function` in `core/vdbe/execute.rs` copied every argument of an extension function into new
+memory and freed it after the call. RomeDB reads the fields of a document through such
+functions, so a query that groups by one field and averages another copied each document three
+times.
+
+`LentValues` in `extensions/core/src/types.rs` now builds the arguments from the registers:
+text and blobs point at the memory of the row. A function receives them as `*const Value` and
+could never keep or free them, so nothing changes for an extension. Aggregate functions still
+get copies.
+
+Keep this exception until upstream lends arguments. The regression is
+`lent_values_read_like_owned_ones_and_keep_the_memory_of_the_caller` in
+`extensions/core/src/types.rs`, which needs the feature `core_only`.
+
+## Scans skip the version lookup when no row has versions (2026-12-26)
+
+A scan of an MVCC file asks for each B-tree row whether a newer version hides it.
+`query_btree_version_is_valid` in `core/mvcc/database/mod.rs` now returns at once for table rows
+when `MvStore::rows` is empty, which is the state after a checkpoint. Before, each row looked
+its key up in an empty skip list.
+
+Keep this exception until upstream does the same. The tests in `core/mvcc` cover the rows that
+have versions.
+
+## A statement tells which index it uses (2026-12-26)
+
+`Statement::queries_index_method` and `Statement::seeks_index` in `core/statement.rs` read the
+compiled program. Text searches and graph queries check that their index is used before they
+run. They compiled each statement a second time as `EXPLAIN QUERY PLAN` for that.
+
+Keep this exception until upstream offers the same. The regression is
+`statements_tell_which_index_they_use` in `romedb/frontend/src/meter.rs`.
+
 ## BEGIN does not create an unused temp database (2026-12-26)
 
 `BEGIN IMMEDIATE`, `EXCLUSIVE` and `CONCURRENT` open a transaction on every open database, and

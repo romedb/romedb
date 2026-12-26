@@ -513,6 +513,13 @@ impl DatabaseService {
         while attempts < 16 {
             budget = request.budget()?;
             self.check_fence()?;
+            // Other requests published during each earlier attempt. This one now keeps them
+            // from publishing until it is done. `scope` is declared later, so it ends first.
+            let held_publication = if attempts >= OPEN_ATTEMPTS {
+                Some(self.lock_before(deadline, || self.publication.try_lock())?)
+            } else {
+                None
+            };
             let scope = self.connection()?;
             scope.connection().set_host_access(host);
             scope.begin(schema_change)?;
@@ -541,11 +548,15 @@ impl DatabaseService {
             {
                 scope.rollback()?;
                 drop(scope);
+                drop(held_publication);
                 std::thread::sleep(WRITE_CONFLICT_PAUSE);
                 continue;
             }
             let result = result.map_err(Error::from);
-            let mut publication = self.lock_before(deadline, || self.publication.try_lock())?;
+            let mut publication = match held_publication {
+                Some(publication) => publication,
+                None => self.lock_before(deadline, || self.publication.try_lock())?,
+            };
             if let Some(reply) = self.replay(&publication, request, hash)? {
                 scope.rollback()?;
                 return Ok(Some(reply));
@@ -873,6 +884,8 @@ const HOST_QUERY_ATTEMPTS: usize = 4;
 /// two attempts. After it the conflict is the request's answer.
 const WRITE_CONFLICT_WAIT: Duration = Duration::from_secs(5);
 const WRITE_CONFLICT_PAUSE: Duration = Duration::from_millis(2);
+/// Attempts of a write that let other requests publish. It keeps them out in later ones.
+const OPEN_ATTEMPTS: usize = 4;
 
 fn check_position(request: &Request, sequence: u64) -> Result<()> {
     if sequence > request::MAX_SEQUENCE {
