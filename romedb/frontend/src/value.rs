@@ -393,7 +393,7 @@ pub(crate) fn link_in_path(bytes: &[u8], path: &[String]) -> Result<Option<(Valu
 
 mod field {
     use super::{EncodedField, Field, Value};
-    use std::cmp::Ordering;
+    use std::{cell::RefCell, cmp::Ordering, ops::Range};
 
     /// Stored documents are canonical serde_json output: no whitespace, every
     /// value tagged as `{"type":"Kind"}` or `{"type":"Kind","value":...}`, and
@@ -459,16 +459,24 @@ mod field {
         if path.is_empty() {
             return None;
         }
-        let mut at = 0;
-        for (depth, step) in path.iter().enumerate() {
+        let (first, rest) = path.split_first()?;
+        let mut at = match root_member(payload, first)? {
+            Member::NotObject => return Some(Lookup::RootNotObject),
+            Member::Missing => return Some(Lookup::Missing),
+            Member::Found(value) if rest.is_empty() => {
+                payload[value.clone()].starts_with(TAG).then_some(())?;
+                return Some(Lookup::Found(&payload[value]));
+            }
+            Member::Found(value) => value.start,
+        };
+        for (depth, step) in rest.iter().enumerate() {
             if !payload[at..].starts_with(OBJECT) {
                 // A tagged value of another kind has no members.
                 payload[at..].starts_with(TAG).then_some(())?;
-                return Some(if depth == 0 {
-                    Lookup::RootNotObject
-                } else {
-                    Lookup::Stopped(&payload[at..value_end(payload, at)?], depth)
-                });
+                return Some(Lookup::Stopped(
+                    &payload[at..value_end(payload, at)?],
+                    depth + 1,
+                ));
             }
             at += OBJECT.len();
             loop {
@@ -502,6 +510,94 @@ mod field {
         Some(Lookup::Found(&payload[at..end]))
     }
 
+    enum Member {
+        Found(Range<usize>),
+        Missing,
+        NotObject,
+    }
+
+    /// Documents of these sizes are kept by [`Walk`]. A smaller one is walked faster
+    /// than it is compared, and a larger one would stay in memory.
+    const KEPT_DOCUMENT: Range<usize> = 256..65_536;
+
+    /// The members of one document that were passed so far. A statement often reads
+    /// several fields of each row, and a long text before them would be passed each time.
+    #[derive(Default)]
+    struct Walk {
+        payload: Vec<u8>,
+        /// Key without its quotes, and value.
+        members: Vec<(Range<usize>, Range<usize>)>,
+        /// Where the next member starts. `None` after the last one.
+        next: Option<usize>,
+    }
+
+    thread_local! {
+        static WALK: RefCell<Walk> = RefCell::default();
+    }
+
+    fn root_member(payload: &[u8], step: &str) -> Option<Member> {
+        if !payload.starts_with(OBJECT) {
+            return payload.starts_with(TAG).then_some(Member::NotObject);
+        }
+        if !KEPT_DOCUMENT.contains(&payload.len()) {
+            let mut walk = Walk {
+                next: Some(OBJECT.len()),
+                ..Walk::default()
+            };
+            return walk.find(payload, step);
+        }
+        WALK.with_borrow_mut(|walk| {
+            if walk.payload != payload {
+                walk.payload.clear();
+                walk.payload.extend_from_slice(payload);
+                walk.members.clear();
+                walk.next = Some(OBJECT.len());
+            }
+            walk.find(payload, step)
+        })
+    }
+
+    impl Walk {
+        fn find(&mut self, payload: &[u8], step: &str) -> Option<Member> {
+            for (key, value) in &self.members {
+                match compare_key(&payload[key.clone()], step)? {
+                    Ordering::Less => {}
+                    Ordering::Equal => return Some(Member::Found(value.clone())),
+                    Ordering::Greater => return Some(Member::Missing),
+                }
+            }
+            while let Some(at) = self.next {
+                match *payload.get(at)? {
+                    b'}' => {
+                        self.next = None;
+                        break;
+                    }
+                    b'"' => {}
+                    _ => return None,
+                }
+                let key_end = string_end(payload, at)?;
+                if payload.get(key_end) != Some(&b':') {
+                    return None;
+                }
+                let key = at + 1..key_end - 1;
+                let value = key_end + 1..value_end(payload, key_end + 1)?;
+                self.next = match *payload.get(value.end)? {
+                    b',' => Some(value.end + 1),
+                    b'}' => None,
+                    _ => return None,
+                };
+                let order = compare_key(&payload[key.clone()], step)?;
+                self.members.push((key, value.clone()));
+                match order {
+                    Ordering::Less => {}
+                    Ordering::Equal => return Some(Member::Found(value)),
+                    Ordering::Greater => break,
+                }
+            }
+            Some(Member::Missing)
+        }
+    }
+
     /// `{"type":"Point","coordinates":[x,y]}` with number coordinates.
     pub(super) fn point(text: &[u8]) -> Option<Value> {
         let rest = text.strip_prefix(
@@ -528,25 +624,29 @@ mod field {
     /// decoder takes several steps for each of the 1,536 bytes of a common embedding.
     /// Anything else returns `None` and is decoded.
     pub(super) fn vector(text: &[u8]) -> Option<Vec<u8>> {
-        let mut rest = text
+        let list = text
             .strip_prefix(b"{\"type\":\"Vector\",\"value\":[")?
             .strip_suffix(b"]}")?;
-        let mut bytes = Vec::with_capacity(rest.len() / 2 + 1);
-        loop {
-            let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
-            if !(1..=3).contains(&digits) || (digits > 1 && rest[0] == b'0') {
-                return None;
-            }
-            let number = rest[..digits]
-                .iter()
-                .fold(0u16, |number, digit| number * 10 + u16::from(digit - b'0'));
-            bytes.push(u8::try_from(number).ok()?);
-            match rest.get(digits) {
-                None => return Some(bytes),
-                Some(b',') => rest = &rest[digits + 1..],
-                Some(_) => return None,
+        let mut bytes = Vec::with_capacity(list.len() / 2 + 1);
+        let (mut number, mut digits) = (0u16, 0u8);
+        for byte in list {
+            match byte {
+                b'0'..=b'9' if digits < 3 && !(digits == 1 && number == 0) => {
+                    number = number * 10 + u16::from(byte - b'0');
+                    digits += 1;
+                }
+                b',' if digits > 0 => {
+                    bytes.push(u8::try_from(number).ok()?);
+                    (number, digits) = (0, 0);
+                }
+                _ => return None,
             }
         }
+        if digits == 0 {
+            return None;
+        }
+        bytes.push(u8::try_from(number).ok()?);
+        Some(bytes)
     }
 
     /// Null, boolean, integer, number and escape-free string members, parsed
@@ -684,6 +784,59 @@ mod field {
                 ("vec".into(), Value::vector32(&[1.0, 2.0]).unwrap()),
                 ("with \"escape\"".into(), Value::Integer(7)),
             ]))
+        }
+
+        #[test]
+        fn fields_read_in_any_order_from_alternating_documents_are_the_same() {
+            let document = |n: i64, text: &str| {
+                Value::Object(Document::from([
+                    ("a".into(), Value::Integer(n)),
+                    ("body".into(), Value::String(text.repeat(40))),
+                    (
+                        "c".into(),
+                        Value::Object(Document::from([("deep".into(), Value::Integer(-n))])),
+                    ),
+                    ("z".into(), Value::String("last".into())),
+                ]))
+                .encode()
+                .unwrap()
+            };
+            let documents = [
+                document(1, "one \" and \\ "),
+                document(2, "two \" and \\ "),
+                document(3, ""),
+                sample().encode().unwrap(),
+            ];
+            let paths = [
+                vec!["z"],
+                vec!["a"],
+                vec!["c", "deep"],
+                vec!["b"],
+                vec!["body"],
+                vec!["zz"],
+                vec!["a", "x"],
+                vec!["c"],
+                vec!["0"],
+            ]
+            .map(|path| path.into_iter().map(String::from).collect::<Vec<_>>());
+            for first in 0..paths.len() {
+                for (step, bytes) in documents.iter().cycle().take(40).enumerate() {
+                    let Value::Object(whole) = Value::decode(bytes).unwrap() else {
+                        unreachable!()
+                    };
+                    for path in [
+                        &paths[first],
+                        &paths[(first + step) % paths.len()],
+                        &paths[step % paths.len()],
+                    ] {
+                        let expected = match crate::path_value(&whole, path) {
+                            Ok(Some(found)) => Field::Found(found.clone()),
+                            _ => Field::Missing,
+                        };
+                        assert_eq!(decode_field(bytes, path).unwrap(), expected, "{path:?}");
+                    }
+                }
+            }
         }
 
         #[test]
