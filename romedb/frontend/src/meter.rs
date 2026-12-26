@@ -735,6 +735,19 @@ impl Connection {
         self.run_attributed(sql, params, false)
     }
 
+    /// Run a customer read whose compiled statement passes `check`.
+    pub(crate) fn run_customer_checked(
+        &self,
+        sql: &str,
+        params: &[crate::EngineValue],
+        check: impl FnOnce(&turso_core::Statement) -> Result<()>,
+    ) -> Result<Vec<Vec<crate::EngineValue>>> {
+        self.with_kept_statement(sql, params, |statement| {
+            check(statement)?;
+            self.meter_statement_attributed(statement, false, crate::collect_rows)
+        })
+    }
+
     pub(crate) fn run_index_maintenance(
         &self,
         sql: &str,
@@ -835,5 +848,41 @@ impl Connection {
             });
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn statements_tell_which_index_they_use() {
+        let c = crate::Database::open(":memory:")
+            .unwrap()
+            .connect()
+            .unwrap();
+        for sql in [
+            "CREATE TABLE plain(a INTEGER, b INTEGER)",
+            "CREATE INDEX plain_a ON plain(a)",
+            "CREATE TABLE words(body TEXT)",
+            "CREATE INDEX words_body ON words USING fts(body)",
+        ] {
+            c.run(sql, &[]).unwrap();
+        }
+        for (sql, seeks, method) in [
+            ("SELECT b FROM plain WHERE a IN (?1,?2)", true, false),
+            ("SELECT b FROM plain WHERE a = ?1", true, false),
+            ("SELECT a FROM plain ORDER BY a", false, false),
+            ("SELECT a FROM plain WHERE b = ?1", false, false),
+            (
+                "SELECT rowid FROM words WHERE fts_match(body, 'x') LIMIT 5",
+                false,
+                true,
+            ),
+            ("SELECT rowid FROM words", false, false),
+        ] {
+            let statement = c.prepare(sql).unwrap();
+            assert_eq!(statement.seeks_index("plain_a"), seeks, "{sql}");
+            assert!(!statement.seeks_index("words_body"), "{sql}");
+            assert_eq!(statement.queries_index_method(), method, "{sql}");
+        }
     }
 }

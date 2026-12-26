@@ -1819,9 +1819,8 @@ impl Scope {
                 .get(&name)
                 .ok_or_else(|| Error::Parameter(name.clone()))?;
             let bytes = value.encode()?;
-            let hex = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
             self.consumed.borrow_mut().insert(name);
-            *expr = expression(&format!("X'{hex}'"))?;
+            *expr = expression(&crate::blob_literal(&bytes))?;
             return Ok(true);
         }
         if self.helper(expr)? {

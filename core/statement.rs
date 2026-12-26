@@ -436,6 +436,30 @@ impl Statement {
         &self.program
     }
 
+    /// Whether this statement asks an index method, such as a full-text index, for its rows.
+    pub fn queries_index_method(&self) -> bool {
+        let program = self.program.prepared();
+        let mut instructions = program.insns.iter();
+        instructions.any(|(insn, _)| matches!(insn, vdbe::insn::Insn::IndexMethodQuery { .. }))
+    }
+
+    /// Whether this statement seeks in the B-tree index `name`. It does not when it reads
+    /// the index from its first entry to its last.
+    pub fn seeks_index(&self, name: &str) -> bool {
+        let program = self.program.prepared();
+        program.insns.iter().any(|(insn, _)| {
+            let (vdbe::insn::Insn::SeekGE { cursor_id, .. }
+            | vdbe::insn::Insn::SeekGT { cursor_id, .. }) = insn
+            else {
+                return false;
+            };
+            matches!(
+                program.cursor_ref.get(*cursor_id),
+                Some((_, vdbe::builder::CursorType::BTreeIndex(index))) if index.name == name
+            )
+        })
+    }
+
     pub fn get_pager(&self) -> &Arc<Pager> {
         &self.pager
     }

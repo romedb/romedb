@@ -1066,8 +1066,7 @@ impl crate::Connection {
                         turso_core::Value::Numeric(turso_core::Numeric::Integer(d)) => *d as f64,
                         _ => return Err(Error::Storage("invalid nearest distance".into())),
                     };
-                    let id = id.iter().map(|b| format!("{b:02x}")).collect::<String>();
-                    Ok(format!("(x'{id}',{distance:?})"))
+                    Ok(format!("({},{distance:?})", crate::blob_literal(id)))
                 }
                 _ => Err(Error::Storage("invalid nearest entry".into())),
             })

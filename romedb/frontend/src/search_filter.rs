@@ -60,13 +60,7 @@ impl Filter {
         let values = self
             .ids
             .iter()
-            .map(|id| {
-                let hex = id
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>();
-                format!("x'{hex}'")
-            })
+            .map(|id| crate::blob_literal(id))
             .collect::<Vec<_>>()
             .join(",");
         format!("id IN ({values})")

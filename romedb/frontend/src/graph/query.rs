@@ -1,7 +1,9 @@
 //! GRAPH(...) sources: bounded traversal over adjacency indexes, materialized
 //! as a typed relation that the outer SQL query joins, filters and orders.
 use super::predicate::{parameters, Predicate};
-use crate::{quote, Collection, Connection, Document, Error, Parameters, Result, Value};
+use crate::{
+    blob_literal, quote, Collection, Connection, Document, Error, Parameters, Result, Value,
+};
 use romeql_parser::{Direction, GraphMode, GraphQuery};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -173,7 +175,6 @@ struct Traversal<'a> {
     limits: GraphLimits,
     counters: GraphCounters,
     retained_bytes: u64,
-    checked_plans: HashSet<(String, bool)>,
     edge_matches: HashMap<(usize, Id), bool>,
     node_matches: HashMap<(usize, Id), bool>,
 }
@@ -312,7 +313,6 @@ impl Connection {
             limits,
             counters: GraphCounters::default(),
             retained_bytes: 0,
-            checked_plans: HashSet::new(),
             edge_matches: HashMap::new(),
             node_matches: HashMap::new(),
         };
@@ -476,28 +476,17 @@ impl Traversal<'_> {
                     .iter()
                     .map(|id| EngineValue::Blob(id.to_vec()))
                     .collect();
-                if self.checked_plans.insert((index.clone(), outgoing)) {
-                    let plan = self
-                        .connection
-                        .run(&format!("EXPLAIN QUERY PLAN {sql}"), &values)?;
-                    if !plan.iter().any(|row| {
-                        matches!(row.last(), Some(EngineValue::Text(t))
-                            if t.as_str().starts_with("SEARCH") && t.as_str().contains(index.as_str()))
-                    }) {
-                        let plan: Vec<String> = plan
-                            .iter()
-                            .filter_map(|row| match row.last() {
-                                Some(EngineValue::Text(t)) => Some(t.as_str().to_owned()),
-                                _ => None,
-                            })
-                            .collect();
-                        return Err(Error::Storage(format!(
-                            "graph adjacency read did not select index {index}: {}",
-                            plan.join("; ")
-                        )));
-                    }
-                }
-                for row in self.connection.run_customer(&sql, &values)? {
+                let rows = self
+                    .connection
+                    .run_customer_checked(&sql, &values, |statement| {
+                        if statement.seeks_index(&index) {
+                            return Ok(());
+                        }
+                        Err(Error::Storage(format!(
+                            "graph adjacency read did not select index {index}"
+                        )))
+                    })?;
+                for row in rows {
                     let [EngineValue::Blob(from), EngineValue::Blob(to), EngineValue::Blob(edge)] =
                         row.as_slice()
                     else {
@@ -776,22 +765,12 @@ impl Traversal<'_> {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2 + 3);
-    out.push_str("x'");
-    for byte in bytes {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out.push('\'');
-    out
-}
-
 fn array(ids: &[Id]) -> Result<String> {
     let values = ids
         .iter()
         .map(|id| Value::decode(id))
         .collect::<Result<Vec<_>>>()?;
-    Ok(hex(&Value::Array(values).encode()?))
+    Ok(blob_literal(&Value::Array(values).encode()?))
 }
 
 static NEXT_RELATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -802,19 +781,22 @@ fn rows_sql(rows: &[Row], root: &[u8], with_path: bool) -> Result<String> {
     } else {
         "root,node,edge,depth"
     };
+    // The root is the same in every row, so it is written once.
+    let kept = &columns["root,".len()..];
     let values = if rows.is_empty() {
         format!(
             "SELECT {} WHERE 0",
-            vec!["NULL"; if with_path { 6 } else { 4 }].join(",")
+            vec!["NULL"; if with_path { 5 } else { 3 }].join(",")
         )
     } else {
-        let root = hex(root);
         let mut tuples = Vec::with_capacity(rows.len());
         for row in rows {
             let mut tuple = format!(
-                "({root},{},{},{}",
-                hex(&row.node),
-                row.edge.as_deref().map_or_else(|| "NULL".into(), hex),
+                "({},{},{}",
+                blob_literal(&row.node),
+                row.edge
+                    .as_deref()
+                    .map_or_else(|| "NULL".into(), blob_literal),
                 row.depth
             );
             if let Some((nodes, edges)) = &row.path {
@@ -833,6 +815,7 @@ fn rows_sql(rows: &[Row], root: &[u8], with_path: bool) -> Result<String> {
         NEXT_RELATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
     Ok(format!(
-        "WITH {name}({columns}) AS MATERIALIZED ({values}) SELECT {columns} FROM {name}"
+        "WITH {name}({kept}) AS MATERIALIZED ({values}) SELECT {} AS root,{kept} FROM {name}",
+        blob_literal(root)
     ))
 }
