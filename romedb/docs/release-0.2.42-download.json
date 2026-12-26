@@ -1,0 +1,49 @@
+{
+  "version": "0.2.42",
+  "verifiedAtUtc": "2026-12-26T14:48:12.698333+00:00",
+  "releaseUrl": "https://github.com/romedb/romedb/releases/tag/romedb-v0.2.42",
+  "archiveUrl": "https://github.com/romedb/romedb/releases/download/romedb-v0.2.42/romedb-0.2.42-linux-x64.tar.gz",
+  "archiveSha256": "233eccb3da38912735c21dc7a42cdef704e4c7177fbcd7c66a316b3b311c1c28",
+  "archiveBytes": 107647316,
+  "archiveReproduced": "the downloaded tar.gz is byte-identical to the archive built from the assembled bundle (fixed owner and commit-time mtimes)",
+  "sourceCommit": "ee6423a2fe966b8438d112738bc88cd8c2311dba",
+  "sourceArchiveSha256": "366f4d00408ade1720ac5c1bf5ec64c38d217764b369789a29a703a01e5c93d5",
+  "anonymousDownload": true,
+  "outerChecksumMatches": true,
+  "internalChecksumsPass": true,
+  "internalFiles": 482,
+  "sourceArchiveMatchesTag": "the tag is on the manifest's source commit and the source archive has the manifest's checksum",
+  "cAbiSmoke": "not repeated on the download; the c-abi group passed on the same files before assembly",
+  "cliVersion": "bin/romedb --version prints 'romedb 0.2.42'",
+  "nodePackageAsset": {
+    "url": "https://github.com/romedb/romedb/releases/download/romedb-v0.2.42/romedb-node-0.2.42.tgz",
+    "sha256": "8599d9cbfee81f7f86a359ef7e2a0c204a3e9b4d622fc5c85d3ad99d0de0b063",
+    "bytes": 16035095,
+    "matchesBundle": "byte-identical to packages/romedb-node-0.2.42.tgz in the archive"
+  },
+  "npmPackage": {
+    "url": "https://www.npmjs.com/package/@romedb/node/v/0.2.42",
+    "tarball": "https://registry.npmjs.org/@romedb/node/-/node-0.2.42.tgz",
+    "matchesAsset": "the registry tarball is byte-identical to romedb-node-0.2.42.tgz",
+    "dependsOn": "@romedb/client 0.2.42",
+    "publishedBy": "GitHub Actions run https://github.com/romedb/romedb/actions/runs/51962718769 of npm-publish.yml through npm trusted publishing, without an npm token",
+    "provenance": "npm audit signatures reports a verified attestation; transparency log https://search.sigstore.dev/?logIndex=4594137138"
+  },
+  "consumerChecks": "from clean npm installs of @romedb/client and @romedb/node 0.2.42, on Node 22.0.0 and 24.19.0: one installed copy of @romedb/client; Record is the same class through @romedb/client and @romedb/node/client; @romedb/client/uploads gives createUploader as CommonJS and as an ES module; db.files of a Cloud connection has its calls, with the job calls and createDownloadUrls; openEmbedded allows four active requests, each of twelve reads started beside writes contains the writes sent before it, and a read of 1,500,000 rows is not stopped by a work limit; waitForJob returns a job that ends as skipped, with its reason; floats written as parameters and computed in a query come back with the same values; an array and an object written as SET values of UPDATE, and an array in ON CONFLICT DO UPDATE, are stored; a null test on a field that holds an array or an object answers, in both directions; a plain path reads a field of the linked record in the select list and the WHERE clause; embedded writes made together keep their own results; a streamed exportFile gives the whole database file and leaves no file beside the database; the released bin/romedb serve stores a 9 MiB file sent by the published client in two parts, shows its row in romedb_files, gives its bytes back through one and through several download URLs, reports usage, answers \"unavailable\" to a job and removes the bytes on delete; it also stores all of 300 writes that 12 clients send to three rows at the same time, and a signed file URL answers one byte range and HEAD; a write that is refused twice with 409 database_moving is sent again with the same request ID and applied once, and a refused read is answered; a vector index over 4,000 vectors finds every one of them, and `romedb serve` refuses none of 320 writes that 8 clients send at the same time; GROUP BY over 24,000 documents gives the right totals with 7 and with 20,000 groups; in an embedded database CREATE TABLE romedb_mine and an INSERT into romedb_files are refused, and the 0.2.28 statements still run. pnpm add of the romedb-node-0.2.42.tgz asset URL alone installs @romedb/client 0.2.42 from the registry, and the embedded checks pass there",
+  "workersCheck": "not repeated in workerd: @romedb/client changes only its version",
+  "cloudCheck": "RomeDB Cloud runs this engine since 2026-12-26 (image 0242-r1, Worker 515d6a5b)",
+  "manifestSha256": "37adb79a085594b927871b1db82e047481491d2de6a272e9a57a3bd4b577bcb1",
+  "clientPackageAsset": {
+    "url": "https://github.com/romedb/romedb/releases/download/romedb-v0.2.42/romedb-client-0.2.42.tgz",
+    "sha256": "f411950b35caedc31737e8b4f91b5704322dd3387d6b69c8711bc3c240ff4276",
+    "bytes": 61942,
+    "matchesBundle": "byte-identical to packages/romedb-client-0.2.42.tgz in the archive"
+  },
+  "npmClientPackage": {
+    "url": "https://www.npmjs.com/package/@romedb/client/v/0.2.42",
+    "tarball": "https://registry.npmjs.org/@romedb/client/-/client-0.2.42.tgz",
+    "matchesAsset": "the registry tarball is byte-identical to romedb-client-0.2.42.tgz",
+    "publishedBy": "the same run, before @romedb/node",
+    "provenance": "npm audit signatures reports a verified attestation; transparency log https://search.sigstore.dev/?logIndex=4594137039"
+  }
+}
