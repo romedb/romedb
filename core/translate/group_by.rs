@@ -4,13 +4,15 @@ use turso_parser::ast::{self, SortOrder};
 use super::{
     emitter::TranslateCtx,
     expr::{translate_condition_expr, translate_expr, ConditionMetadata},
-    plan::{Distinctness, GroupBy, SelectPlan, SubqueryEvalPhase, SubqueryOrigin},
+    plan::{
+        Distinctness, GroupBy, QueryDestination, SelectPlan, SubqueryEvalPhase, SubqueryOrigin,
+    },
     result_row::emit_select_result,
 };
-use crate::function::AccumulatorFunc;
+use crate::function::{AccumulatorFunc, AggFunc};
 use crate::translate::{
     aggregation::{translate_aggregation_step, AggArgumentSource},
-    order_by::{custom_type_comparator, EmitOrderBy},
+    order_by::{custom_type_comparator, sorter_insert, EmitOrderBy},
     plan::{Aggregate, NonFromClauseSubquery},
     subquery::emit_non_from_clause_subqueries_for_phase,
 };
@@ -26,7 +28,7 @@ use crate::{
     util::exprs_are_equivalent,
     vdbe::{
         builder::{CursorType, ProgramBuilder},
-        insn::{Insn, SorterOpenData},
+        insn::{GroupTableData, Insn, SorterOpenData},
         BranchOffset,
     },
     Result,
@@ -143,7 +145,8 @@ impl EmitGroupBy {
             // Sorter path: store only unique leaf columns from aggregate args
             // instead of pre-computed expression results.
             t_ctx.agg_leaf_columns = collect_agg_leaf_columns(&plan.aggregates, plan)?;
-            t_ctx.non_aggregate_expressions.len() + t_ctx.agg_leaf_columns.len()
+            // The last column is the number of a group in the group table.
+            t_ctx.non_aggregate_expressions.len() + t_ctx.agg_leaf_columns.len() + 1
         } else {
             plan.agg_args_count() + t_ctx.non_aggregate_expressions.len()
         };
@@ -180,13 +183,33 @@ impl EmitGroupBy {
                 .try_collect::<Result<crate::alloc::Vec<_>>>()??;
 
             // Resolve custom type comparators for GROUP BY columns (e.g. array_lt).
-            let comparators = group_by
+            let comparators: crate::alloc::Vec<_> = group_by
                 .exprs
                 .iter()
                 .map(|expr| {
                     custom_type_comparator(expr, &plan.table_references, t_ctx.resolver.schema())
                 })
                 .try_collect()?;
+
+            let group_table = plan_group_table(
+                program,
+                group_by,
+                plan,
+                plan.limit.is_some() || t_ctx.limit_ctx.is_some(),
+                &order_collations_nulls,
+                &comparators,
+                GroupTableRegisters {
+                    row_start: reg_group_by_source_cols_start,
+                    row_count: t_ctx.non_aggregate_expressions.len(),
+                    acc_start: t_ctx.reg_agg_start.unwrap_or(reg_non_aggregate_exprs_acc),
+                    group: reg_group_by_source_cols_start + column_count - 1,
+                },
+            );
+            if let Some(data) = &group_table {
+                program.emit_insn(Insn::GroupTableOpen {
+                    data: Box::new(data.clone()),
+                });
+            }
 
             program.emit_insn(Insn::SorterOpen {
                 data: Box::new(SorterOpenData {
@@ -210,6 +233,7 @@ impl EmitGroupBy {
                 reg_sorter_key,
                 sorter_column_count: column_count,
                 start_reg_dest: reg_non_aggregate_exprs_acc,
+                group_table,
             }
         } else {
             GroupByRowSource::MainLoop {
@@ -269,6 +293,130 @@ impl EmitGroupBy {
             },
         });
         Ok(())
+    }
+}
+
+impl GroupByRowSource {
+    pub fn group_table(&self) -> Option<&GroupTableData> {
+        match self {
+            Self::Sorter { group_table, .. } => group_table.as_ref(),
+            Self::MainLoop { .. } => None,
+        }
+    }
+}
+
+struct GroupTableRegisters {
+    row_start: usize,
+    row_count: usize,
+    acc_start: usize,
+    group: usize,
+}
+
+/// Aggregation before the sort needs accumulators of a small, fixed size and keys whose
+/// equality the table can decide without the connection.
+fn plan_group_table(
+    program: &mut ProgramBuilder,
+    group_by: &GroupBy,
+    plan: &SelectPlan,
+    has_limit: bool,
+    keys: &[(
+        SortOrder,
+        Option<CollationSeq>,
+        Option<turso_parser::ast::NullsOrder>,
+    )],
+    comparators: &[Option<crate::vdbe::insn::SortComparatorType>],
+    registers: GroupTableRegisters,
+) -> Option<GroupTableData> {
+    const MAX_GROUPS: usize = 16 * 1024;
+    const MAX_GROUPS_WITH_VALUES: usize = 1024;
+
+    let mut max_groups = MAX_GROUPS;
+    for aggregate in &plan.aggregates {
+        if !matches!(aggregate.distinctness, Distinctness::NonDistinct) {
+            return None;
+        }
+        match aggregate.func {
+            AggFunc::Count | AggFunc::Count0 | AggFunc::Sum | AggFunc::Total | AggFunc::Avg => {}
+            AggFunc::Min | AggFunc::Max => max_groups = MAX_GROUPS_WITH_VALUES,
+            _ => return None,
+        }
+    }
+    if comparators.iter().any(Option::is_some) {
+        return None;
+    }
+    if !reads_every_group(plan, has_limit) && aggregates_can_fail(&plan.aggregates) {
+        return None;
+    }
+    let collations: crate::alloc::Vec<CollationSeq> = keys
+        .iter()
+        .map(|(_, collation, _)| collation.unwrap_or_default())
+        .try_collect()
+        .ok()?;
+    if collations
+        .iter()
+        .any(|collation| matches!(collation, CollationSeq::Custom(_)))
+    {
+        return None;
+    }
+    Some(GroupTableData {
+        group_table_id: program.alloc_hash_table_id(),
+        row_start_reg: registers.row_start,
+        row_count: registers.row_count,
+        num_keys: group_by.exprs.len(),
+        acc_start_reg: registers.acc_start,
+        acc_count: plan.aggregates.len(),
+        group_reg: registers.group,
+        max_groups,
+        collations,
+    })
+}
+
+/// With a `LIMIT` or in a subquery, the query can end before the last group. The rows of the
+/// groups after that must not fail the query.
+fn reads_every_group(plan: &SelectPlan, has_limit: bool) -> bool {
+    matches!(plan.query_destination, QueryDestination::ResultRows)
+        && (!has_limit || !plan.order_by.is_empty())
+}
+
+fn aggregates_can_fail(aggregates: &[Aggregate]) -> bool {
+    aggregates
+        .iter()
+        .flat_map(|aggregate| aggregate.args.iter().chain(aggregate.filter_expr.iter()))
+        .any(can_fail)
+}
+
+fn can_fail(expr: &ast::Expr) -> bool {
+    match expr {
+        ast::Expr::Column { .. } | ast::Expr::RowId { .. } | ast::Expr::Literal(_) => false,
+        ast::Expr::Binary(left, operator, right) => {
+            matches!(
+                operator,
+                ast::Operator::ArrowRight
+                    | ast::Operator::ArrowRightShift
+                    | ast::Operator::ArrayContains
+                    | ast::Operator::ArrayOverlap
+            ) || can_fail(left)
+                || can_fail(right)
+        }
+        ast::Expr::Unary(_, operand)
+        | ast::Expr::IsNull(operand)
+        | ast::Expr::NotNull(operand)
+        | ast::Expr::Collate(operand, _) => can_fail(operand),
+        ast::Expr::Parenthesized(operands) => operands.iter().any(|operand| can_fail(operand)),
+        ast::Expr::Between {
+            lhs, start, end, ..
+        } => can_fail(lhs) || can_fail(start) || can_fail(end),
+        ast::Expr::Case {
+            base,
+            when_then_pairs,
+            else_expr,
+        } => {
+            base.iter().chain(else_expr.iter()).any(|e| can_fail(e))
+                || when_then_pairs
+                    .iter()
+                    .any(|(when, then)| can_fail(when) || can_fail(then))
+        }
+        _ => true,
     }
 }
 
@@ -609,6 +757,9 @@ pub enum GroupByRowSource {
         /// Number of columns in the GROUP BY sorter
         sorter_column_count: usize,
         start_reg_dest: usize,
+        /// Set when rows are aggregated before the sort, so that the sorter gets one row for
+        /// each group that fits in memory.
+        group_table: Option<GroupTableData>,
     },
     MainLoop {
         /// If GROUP BY rows are read directly in the main loop, start_reg is the first register
@@ -744,7 +895,25 @@ pub fn group_by_process_single_group(
     program.preassign_label_to_next_insn(labels.label_grouping_agg_step);
 
     match &row_source {
-        GroupByRowSource::Sorter { pseudo_cursor, .. } => {
+        GroupByRowSource::Sorter {
+            pseudo_cursor,
+            group_table,
+            sorter_column_count,
+            ..
+        } => {
+            let label_group_taken = program.allocate_label();
+            if let Some(data) = group_table {
+                program.emit_column_or_rowid(
+                    *pseudo_cursor,
+                    *sorter_column_count - 1,
+                    data.group_reg,
+                );
+                program.emit_insn(Insn::GroupTableTake {
+                    data: Box::new(data.clone()),
+                    target_pc: label_group_taken,
+                });
+            }
+
             // Read leaf columns from the pseudo cursor and cache them so that
             // translate_expr can resolve column references during expression evaluation.
             let leaf_start_idx = t_ctx.non_aggregate_expressions.len();
@@ -816,6 +985,7 @@ pub fn group_by_process_single_group(
 
             t_ctx.resolver.expr_to_reg_cache.truncate(cache_len);
             t_ctx.resolver.expr_to_reg_cache_enabled = cache_was_enabled;
+            program.preassign_label_to_next_insn(label_group_taken);
         }
         GroupByRowSource::MainLoop { start_reg_src, .. } => {
             let mut offset = 0;
@@ -967,6 +1137,7 @@ pub fn group_by_agg_phase(
     let label_sort_loop_start = labels.label_sort_loop_start;
     let label_sort_loop_end = labels.label_sort_loop_end;
 
+    emit_groups_to_sorter(program, row_source, t_ctx.non_aggregate_expressions.len());
     if matches!(row_source, GroupByRowSource::Sorter { .. }) {
         emit_group_by_sort_loop_start(program, row_source, label_sort_loop_end)?;
     }
@@ -985,6 +1156,48 @@ pub fn group_by_agg_phase(
         );
     }
     Ok(())
+}
+
+fn emit_groups_to_sorter(
+    program: &mut ProgramBuilder,
+    row_source: &GroupByRowSource,
+    row_count: usize,
+) {
+    let GroupByRowSource::Sorter {
+        sort_cursor,
+        reg_sorter_key,
+        sorter_column_count,
+        group_table: Some(data),
+        ..
+    } = row_source
+    else {
+        return;
+    };
+    let leaf_start = data.row_start_reg + row_count;
+    if leaf_start < data.group_reg {
+        program.emit_insn(Insn::Null {
+            dest: leaf_start,
+            dest_end: Some(data.group_reg - 1),
+        });
+    }
+    let label_next_group = program.allocate_label();
+    let label_no_more_groups = program.allocate_label();
+    program.preassign_label_to_next_insn(label_next_group);
+    program.emit_insn(Insn::GroupTableNext {
+        data: Box::new(data.clone()),
+        target_pc: label_no_more_groups,
+    });
+    sorter_insert(
+        program,
+        data.row_start_reg,
+        *sorter_column_count,
+        *sort_cursor,
+        *reg_sorter_key,
+    );
+    program.emit_insn(Insn::Goto {
+        target_pc: label_next_group,
+    });
+    program.preassign_label_to_next_insn(label_no_more_groups);
 }
 
 pub fn group_by_emit_row_phase<'a>(

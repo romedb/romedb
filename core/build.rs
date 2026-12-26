@@ -9,6 +9,12 @@ fn main() {
         host_shared_wal: { all(any(unix, target_os = "windows"), target_pointer_width = "64") },
     }
 
+    println!("cargo::rustc-check-cfg=cfg(small_hash_join_memory)");
+    let is_unoptimized = env::var("OPT_LEVEL").is_ok_and(|level| level == "0");
+    if is_unoptimized && env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some() {
+        println!("cargo::rustc-cfg=small_hash_join_memory");
+    }
+
     // Ensure Cargo reruns when this script or the reproducibility seed changes.
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-env-changed=SOURCE_DATE_EPOCH");

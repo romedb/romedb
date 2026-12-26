@@ -1799,6 +1799,10 @@ impl ProgramBuilder {
                 }
                 Insn::HashNext { target_pc, .. } => resolve(target_pc, "HashNext")?,
                 Insn::HashDistinct { data } => resolve(&mut data.target_pc, "HashDistinct")?,
+                Insn::GroupTableEnter { target_pc, .. } => resolve(target_pc, "GroupTableEnter")?,
+                Insn::GroupTableAdd { target_pc, .. } => resolve(target_pc, "GroupTableAdd")?,
+                Insn::GroupTableNext { target_pc, .. } => resolve(target_pc, "GroupTableNext")?,
+                Insn::GroupTableTake { target_pc, .. } => resolve(target_pc, "GroupTableTake")?,
                 Insn::HashScanUnmatched { target_pc, .. } => {
                     resolve(target_pc, "HashScanUnmatched")?
                 }

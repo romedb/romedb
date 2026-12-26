@@ -283,6 +283,91 @@ fn pending_io_polls_do_not_charge_additional_work() {
     }
 }
 
+#[test]
+fn step_limits_are_exact_in_long_statements() {
+    let c = connection(":memory:");
+    c.execute(
+        "INSERT INTO input WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<5000) SELECT i FROM s",
+    )
+    .unwrap();
+    let steps_with_limit = |sql: &str, max_vm_steps: Option<u64>| {
+        let meter = Arc::new(ExecutionMeter::with_limits(
+            turso_core::execution_meter::ExecutionLimits {
+                max_rows_read: None,
+                max_row_mutations: None,
+                max_vm_steps,
+                max_log_bytes: None,
+            },
+        ));
+        let mut statement = c.prepare(sql).unwrap();
+        c.set_execution_meter(Some(meter.clone())).unwrap();
+        let mut last_seen = 0;
+        let result = statement.run_with_row_callback(|_| {
+            let seen = meter.snapshot().vm_steps;
+            assert!(seen > last_seen);
+            last_seen = seen;
+            Ok(())
+        });
+        c.set_execution_meter(None).unwrap();
+        assert_eq!(meter.snapshot().vm_steps, statement.metrics().vm_steps);
+        (result, meter.snapshot())
+    };
+    for sql in [
+        "SELECT sum(n) FROM input",
+        "SELECT n FROM input WHERE n % 10 = 0",
+    ] {
+        let (result, unlimited) = steps_with_limit(sql, None);
+        result.unwrap();
+        assert!(unlimited.vm_steps > 10_000);
+
+        let (result, enough) = steps_with_limit(sql, Some(unlimited.vm_steps));
+        result.unwrap();
+        assert_eq!(enough.vm_steps, unlimited.vm_steps);
+        assert!(!enough.vm_budget_exhausted);
+
+        let (result, stopped) = steps_with_limit(sql, Some(unlimited.vm_steps - 1));
+        assert!(matches!(result, Err(LimboError::Interrupt)));
+        assert_eq!(stopped.vm_steps, unlimited.vm_steps - 1);
+        assert!(stopped.vm_budget_exhausted);
+    }
+}
+
+#[test]
+fn step_limits_are_exact_with_a_long_trigger() {
+    let c = connection(":memory:");
+    c.execute("CREATE TABLE log(n)").unwrap();
+    c.execute("CREATE TABLE numbers(n)").unwrap();
+    c.execute(
+        "INSERT INTO numbers WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<3000) SELECT i FROM s",
+    )
+    .unwrap();
+    c.execute("CREATE TRIGGER sums AFTER INSERT ON input BEGIN INSERT INTO log SELECT sum(n) FROM numbers; END")
+        .unwrap();
+    let steps_with_limit = |max_vm_steps: Option<u64>| {
+        let meter = Arc::new(ExecutionMeter::with_limits(
+            turso_core::execution_meter::ExecutionLimits {
+                max_rows_read: None,
+                max_row_mutations: None,
+                max_vm_steps,
+                max_log_bytes: None,
+            },
+        ));
+        c.set_execution_meter(Some(meter.clone())).unwrap();
+        let result = run(&c, "INSERT INTO input VALUES (9)");
+        c.set_execution_meter(None).unwrap();
+        (result, meter.snapshot().vm_steps)
+    };
+    let (result, steps) = steps_with_limit(None);
+    result.unwrap();
+    assert!(steps > 5_000);
+    let (result, enough) = steps_with_limit(Some(steps));
+    result.unwrap();
+    assert_eq!(enough, steps);
+    let (result, stopped) = steps_with_limit(Some(steps - 1));
+    assert!(matches!(result, Err(LimboError::Interrupt)));
+    assert_eq!(stopped, steps - 1);
+}
+
 fn read_meter(limit: u64) -> Arc<ExecutionMeter> {
     Arc::new(ExecutionMeter::with_limits(
         turso_core::execution_meter::ExecutionLimits {

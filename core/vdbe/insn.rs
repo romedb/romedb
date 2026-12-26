@@ -385,6 +385,22 @@ pub struct HashDistinctData {
     pub target_pc: BranchOffset,
 }
 
+/// Registers of a GROUP BY that aggregates rows in a [`super::group_table::GroupTable`].
+#[derive(Debug, Clone)]
+pub struct GroupTableData {
+    pub group_table_id: usize,
+    /// The group key, then the other columns that the output reads from the first row.
+    pub row_start_reg: usize,
+    pub row_count: usize,
+    pub num_keys: usize,
+    pub acc_start_reg: usize,
+    pub acc_count: usize,
+    /// Number of the group in the table, or NULL for a row that is not in the table.
+    pub group_reg: usize,
+    pub max_groups: usize,
+    pub collations: Vec<CollationSeq>,
+}
+
 // The opcodes the dispatch loop matches directly come first.
 #[repr(u8)]
 #[derive(Description, Debug, Clone, EnumDiscriminants)]
@@ -1969,6 +1985,38 @@ pub enum Insn {
         data: Box<HashDistinctData>,
     },
 
+    /// Start with an empty group table.
+    GroupTableOpen {
+        data: Box<GroupTableData>,
+    },
+
+    /// Put the accumulators of the key's group in the registers and jump to target_pc.
+    /// Continue with the next instruction when the table does not have the group.
+    GroupTableEnter {
+        data: Box<GroupTableData>,
+        target_pc: BranchOffset,
+    },
+
+    /// Add the group that GroupTableEnter did not find, or jump to target_pc when the table
+    /// is full.
+    GroupTableAdd {
+        data: Box<GroupTableData>,
+        target_pc: BranchOffset,
+    },
+
+    /// Put the row of the next group in the registers, or jump to target_pc after the last.
+    GroupTableNext {
+        data: Box<GroupTableData>,
+        target_pc: BranchOffset,
+    },
+
+    /// Put the accumulators of the group in group_reg in the registers and jump to target_pc.
+    /// Continue with the next instruction when group_reg is NULL.
+    GroupTableTake {
+        data: Box<GroupTableData>,
+        target_pc: BranchOffset,
+    },
+
     /// Finalize the hash table build phase. Transitions the hash table from Building to Probing state.
     /// Should be called after the HashBuild loop completes.
     HashBuildFinalize {
@@ -2349,6 +2397,11 @@ impl InsnVariants {
             InsnVariants::Filter => execute::op_filter,
             InsnVariants::HashBuild => execute::op_hash_build,
             InsnVariants::HashDistinct => execute::op_hash_distinct,
+            InsnVariants::GroupTableOpen => execute::op_group_table_open,
+            InsnVariants::GroupTableEnter => execute::op_group_table_enter,
+            InsnVariants::GroupTableAdd => execute::op_group_table_add,
+            InsnVariants::GroupTableNext => execute::op_group_table_next,
+            InsnVariants::GroupTableTake => execute::op_group_table_take,
             InsnVariants::HashBuildFinalize => execute::op_hash_build_finalize,
             InsnVariants::HashProbe => execute::op_hash_probe,
             InsnVariants::HashNext => execute::op_hash_next,

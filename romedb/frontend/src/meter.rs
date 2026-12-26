@@ -735,6 +735,19 @@ impl Connection {
         self.run_attributed(sql, params, false)
     }
 
+    /// Run a customer write and return the number of rows it changed. Unlike RETURNING, this
+    /// needs no temporary table for the rows.
+    pub(crate) fn count_customer_changes(
+        &self,
+        sql: &str,
+        params: &[crate::EngineValue],
+    ) -> Result<i64> {
+        self.with_kept_statement(sql, params, |statement| {
+            self.meter_statement_attributed(statement, false, crate::collect_rows)?;
+            Ok(statement.n_change())
+        })
+    }
+
     /// Run a customer read whose compiled statement passes `check`.
     pub(crate) fn run_customer_checked(
         &self,

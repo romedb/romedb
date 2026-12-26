@@ -34,75 +34,88 @@ QUERY PLAN
 `--USE SORTER FOR ORDER BY
 
 BYTECODE
-addr  opcode                  p1  p2  p3  p4              p5  comment
-   0          Init             0  68   0                   0  Start at 68
-   1          InitCoroutine    1  18   2                   0
-   2          OpenRead         0   2   0  k(4,B,B,B,B)     0  table=current_employees, root=2, iDb=0
-   3          Rewind           0   7   0                   0  Rewind table current_employees
-   4            ColumnRange    0   1   2  2                0  r[2..3]=current_employees.name..department
-   5            Yield          1   0   0                   0
-   6          Next             0   4   0                   1
-   7          OpenRead         1   3   0  k(5,B,B,B,B,B)   0  table=former_employees, root=3, iDb=0
-   8          Rewind           1  12   0                   0  Rewind table former_employees
-   9            ColumnRange    1   1   2  2                0  r[2..3]=former_employees.name..department
-  10            Yield          1   0   0                   0
-  11          Next             1   9   0                   1
-  12          OpenRead         2   4   0  k(4,B,B,B,B)     0  table=contractors, root=4, iDb=0
-  13          Rewind           2  17   0                   0  Rewind table contractors
-  14            ColumnRange    2   1   2  2                0  r[2..3]=contractors.name..department
-  15            Yield          1   0   0                   0
-  16          Next             2  14   0                   1
-  17          EndCoroutine     1   0   0                   0
-  18          SorterOpen       3   1   0  k(1,-B)          0  cursor=3
-  19          Null             0  12   0                   0  r[12]=NULL
-  20          SorterOpen       4   1   0  k(1,-B)          0  cursor=4
-  21          Integer          0   9   0                   0  r[9]=0; clear group by abort flag
-  22          Null             0  10   0                   0  r[10]=NULL; initialize group by comparison registers to NULL
-  23          Gosub           15  57   0                   0  ; go to clear accumulator subroutine
-  24          InitCoroutine    1   0   2                   0
-  25            Yield          1  30   0                   0
-  26            Copy           3  14   0                   0  r[14]=r[3]
-  27            MakeRecord    14   1  13                   0  r[13]=mkrec(r[14..14])
-  28            SorterInsert   4  13   0  0                0  key=r[13]
-  29          Goto             0  25   0                   0
-  30          OpenPseudo       5  13   1                   0  1 columns in r[13]
-  31          SorterSort       4  45   0                   0
-  32            SorterData     4  13   5                   0  r[13]=data
-  33            Column         5   0  16                   0  r[16]=pseudo.column 0
-  34            Compare       10  16   1  k(1, Binary)     0  r[10..10]==r[16..16]
-  35            Jump          36  40  36                   0  ; start new group if comparison is not equal
-  36            Gosub          7  49   0                   0  ; check if ended group had data, and output if so
-  37            Move          16  10   1                   0  r[10..10]=r[16..16]
-  38            IfPos          9  60   0                   0  r[9]>0 -> r[9]-=0, goto 60; check abort flag
-  39            Gosub         15  57   0                   0  ; goto clear accumulator subroutine
-  40            AggStep        0  17  12  count            0  accum=r[12] step(r[17])
-  41            If             8  43   0                   0  if r[8] goto 43; don't emit group columns if continuing existing group
-  42            Column         5   0  11                   0  r[11]=pseudo.column 0
-  43            Integer        1   8   0                   0  r[8]=1; indicate data in accumulator
-  44          SorterNext       4  32   0                   0
-  45          Gosub            7  49   0                   0  ; emit row for final group
-  46          Goto             0  60   0                   0  ; group by finished
-  47          Integer          1   9   0                   0  r[9]=1
-  48        Return             7   0   0                   0
-  49        IfPos              8  51   0                   0  r[8]>0 -> r[8]-=0, goto 51; output group by row subroutine start
-  50      Return               7   0   0                   0
-  51      AggFinal             0  12   0  count            0  accum=r[12]
-  52      Copy                12  18   0                   0  r[18]=r[12]
-  53      Copy                11  19   0                   0  r[19]=r[11]
-  54      MakeRecord          18   2   6                   0  r[6]=mkrec(r[18..19])
-  55      SorterInsert         3   6   0  0                0  key=r[6]
-  56    Return                 7   0   0                   0
-  57    Null                   0  11  12                   0  r[11..12]=NULL; clear accumulator subroutine start
-  58    Integer                0   8   0                   0  r[8]=0
-  59  Return                  15   0   0                   0
-  60  OpenPseudo               6   6   2                   0  2 columns in r[6]
-  61  SorterSort               3  67   0                   0
-  62    SorterData             3   6   6                   0  r[6]=data
-  63    Column                 6   1   4                   0  r[4]=pseudo.column 1
-  64    Column                 6   0   5                   0  r[5]=pseudo.column 0
-  65    ResultRow              4   2   0                   0  output=r[4..5]
-  66  SorterNext               3  62   0                   0
-  67  Halt                     0   0   0                   0
-  68  Transaction              0   1   6                   0  iDb=0 tx_mode=Read
-  69  Integer                  1  17   0                   0  r[17]=1
-  70  Goto                     0   1   0                   0
+addr  opcode                             p1  p2  p3  p4              p5  comment
+   0          Init                        0  80   0                   0  Start at 80
+   1          InitCoroutine               1  18   2                   0
+   2          OpenRead                    0   2   0  k(4,B,B,B,B)     0  table=current_employees, root=2, iDb=0
+   3          Rewind                      0   7   0                   0  Rewind table current_employees
+   4            ColumnRange               0   1   2  2                0  r[2..3]=current_employees.name..department
+   5            Yield                     1   0   0                   0
+   6          Next                        0   4   0                   1
+   7          OpenRead                    1   3   0  k(5,B,B,B,B,B)   0  table=former_employees, root=3, iDb=0
+   8          Rewind                      1  12   0                   0  Rewind table former_employees
+   9            ColumnRange               1   1   2  2                0  r[2..3]=former_employees.name..department
+  10            Yield                     1   0   0                   0
+  11          Next                        1   9   0                   1
+  12          OpenRead                    2   4   0  k(4,B,B,B,B)     0  table=contractors, root=4, iDb=0
+  13          Rewind                      2  17   0                   0  Rewind table contractors
+  14            ColumnRange               2   1   2  2                0  r[2..3]=contractors.name..department
+  15            Yield                     1   0   0                   0
+  16          Next                        2  14   0                   1
+  17          EndCoroutine                1   0   0                   0
+  18          SorterOpen                  3   1   0  k(1,-B)          0  cursor=3
+  19          Null                        0  12   0                   0  r[12]=NULL
+  20          GroupTableOpen     1073741824  14  12                   0  max 16384 groups
+  21          SorterOpen                  4   2   0  k(1,-B)          0  cursor=4
+  22          Integer                     0   9   0                   0  r[9]=0; clear group by abort flag
+  23          Null                        0  10   0                   0  r[10]=NULL; initialize group by comparison registers to NULL
+  24          Gosub                      16  69   0                   0  ; go to clear accumulator subroutine
+  25          InitCoroutine               1   0   2                   0
+  26            Yield                     1  36   0                   0
+  27            Copy                      3  14   0                   0  r[14]=r[3]
+  28            GroupTableEnter  1073741824  14  12  jmp=30           0  key r[14..15]
+  29            GroupTableAdd    1073741824  14  12  jmp=32           0  row r[14..15]
+  30            AggStep                   0  17  12  count            0  accum=r[12] step(r[17])
+  31            Goto                      0  35   0                   0
+  32            Null                      0  15   0                   0  r[15]=NULL
+  33            MakeRecord               14   2  13                   0  r[13]=mkrec(r[14..15])
+  34            SorterInsert              4  13   0  0                0  key=r[13]
+  35          Goto                        0  26   0                   0
+  36          GroupTableNext     1073741824  14  12  jmp=40           0  r[15]=group
+  37          MakeRecord                 14   2  13                   0  r[13]=mkrec(r[14..15])
+  38          SorterInsert                4  13   0  0                0  key=r[13]
+  39          Goto                        0  36   0                   0
+  40          OpenPseudo                  5  13   2                   0  2 columns in r[13]
+  41          SorterSort                  4  57   0                   0
+  42            SorterData                4  13   5                   0  r[13]=data
+  43            Column                    5   0  18                   0  r[18]=pseudo.column 0
+  44            Compare                  10  18   1  k(1, Binary)     0  r[10..10]==r[18..18]
+  45            Jump                     46  50  46                   0  ; start new group if comparison is not equal
+  46            Gosub                     7  61   0                   0  ; check if ended group had data, and output if so
+  47            Move                     18  10   1                   0  r[10..10]=r[18..18]
+  48            IfPos                     9  72   0                   0  r[9]>0 -> r[9]-=0, goto 72; check abort flag
+  49            Gosub                    16  69   0                   0  ; goto clear accumulator subroutine
+  50            Column                    5   1  15                   0  r[15]=pseudo.column 1
+  51            GroupTableTake   1073741824  14  12  jmp=53           0  group r[15]
+  52            AggStep                   0  19  12  count            0  accum=r[12] step(r[19])
+  53            If                        8  55   0                   0  if r[8] goto 55; don't emit group columns if continuing existing group
+  54            Column                    5   0  11                   0  r[11]=pseudo.column 0
+  55            Integer                   1   8   0                   0  r[8]=1; indicate data in accumulator
+  56          SorterNext                  4  42   0                   0
+  57          Gosub                       7  61   0                   0  ; emit row for final group
+  58          Goto                        0  72   0                   0  ; group by finished
+  59          Integer                     1   9   0                   0  r[9]=1
+  60        Return                        7   0   0                   0
+  61        IfPos                         8  63   0                   0  r[8]>0 -> r[8]-=0, goto 63; output group by row subroutine start
+  62      Return                          7   0   0                   0
+  63      AggFinal                        0  12   0  count            0  accum=r[12]
+  64      Copy                           12  20   0                   0  r[20]=r[12]
+  65      Copy                           11  21   0                   0  r[21]=r[11]
+  66      MakeRecord                     20   2   6                   0  r[6]=mkrec(r[20..21])
+  67      SorterInsert                    3   6   0  0                0  key=r[6]
+  68    Return                            7   0   0                   0
+  69    Null                              0  11  12                   0  r[11..12]=NULL; clear accumulator subroutine start
+  70    Integer                           0   8   0                   0  r[8]=0
+  71  Return                             16   0   0                   0
+  72  OpenPseudo                          6   6   2                   0  2 columns in r[6]
+  73  SorterSort                          3  79   0                   0
+  74    SorterData                        3   6   6                   0  r[6]=data
+  75    Column                            6   1   4                   0  r[4]=pseudo.column 1
+  76    Column                            6   0   5                   0  r[5]=pseudo.column 0
+  77    ResultRow                         4   2   0                   0  output=r[4..5]
+  78  SorterNext                          3  74   0                   0
+  79  Halt                                0   0   0                   0
+  80  Transaction                         0   1   6                   0  iDb=0 tx_mode=Read
+  81  Integer                             1  17   0                   0  r[17]=1
+  82  Integer                             1  19   0                   0  r[19]=1
+  83  Goto                                0   1   0                   0

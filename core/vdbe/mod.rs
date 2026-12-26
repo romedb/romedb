@@ -30,6 +30,7 @@ pub mod bloom_filter;
 pub mod builder;
 pub mod execute;
 pub mod explain;
+mod group_table;
 #[allow(dead_code)]
 pub mod hash_table;
 pub mod insn;
@@ -470,6 +471,16 @@ impl Register {
         }
     }
 
+    /// Whether the register has this text already, as after an earlier turn of a loop.
+    #[inline]
+    pub(crate) fn is_plain_text(&self, text: &str) -> bool {
+        matches!(
+            self,
+            Register::Value(Value::Text(existing))
+                if existing.subtype == crate::types::TextSubtype::Text && existing.as_str() == text
+        )
+    }
+
     /// Set the value of the register to a Text,
     /// reusing Register::Value(Value::Text(_)) buffer if possible.
     #[inline]
@@ -878,6 +889,8 @@ pub struct ProgramState {
     /// Instructions left before the next interrupt/progress check of
     /// normal_step; reloaded with `check_interval` each time it reaches zero.
     check_countdown: u64,
+    /// Steps taken from the meter and not run yet.
+    unused_vm_steps: u64,
     /// The interval the countdown was last reloaded with, re-derived from
     /// the progress handler's interval each time the check runs.
     check_interval: u64,
@@ -965,6 +978,7 @@ pub struct ProgramState {
     /// Scratch buffer for [Insn::HashDistinct] to avoid per-row allocations.
     distinct_key_values: Vec<Value>,
     hash_tables: HashMap<usize, HashTable>,
+    group_tables: HashMap<usize, group_table::GroupTable>,
     /// TempFile handles for ephemeral cursors, keyed by cursor_id.
     /// Dropping removes the temp file from disk.
     ephemeral_temp_files: HashMap<usize, TempFile>,
@@ -1054,6 +1068,7 @@ impl ProgramState {
         let registers = vec![Register::Value(Value::Null); max_registers].into_boxed_slice();
         Self {
             check_countdown: 1,
+            unused_vm_steps: 0,
             check_interval: MAX_CHECK_INTERVAL,
             io_completions: None,
             pc: 0,
@@ -1097,6 +1112,7 @@ impl ProgramState {
             spare_agg_payloads: Vec::new(),
             bloom_filters: HashMap::default(),
             hash_tables: HashMap::default(),
+            group_tables: HashMap::default(),
             ephemeral_temp_files: HashMap::default(),
             uses_subjournal: false,
             is_active_write: false,
@@ -1260,6 +1276,9 @@ impl ProgramState {
         }
         if !self.hash_tables.is_empty() {
             self.hash_tables.clear();
+        }
+        if !self.group_tables.is_empty() {
+            self.group_tables.clear();
         }
         if !self.ephemeral_temp_files.is_empty() {
             self.ephemeral_temp_files.clear();
@@ -1476,6 +1495,33 @@ impl ProgramState {
         }
         self.metrics.vm_steps = self.metrics.vm_steps.saturating_add(1);
         true
+    }
+
+    /// Like [`Self::take_vm_step`], but takes several steps from the meter at once.
+    /// [`Self::return_unused_vm_steps`] must follow before the caller sees the meter.
+    #[inline]
+    fn take_vm_step_in_loop(&mut self) -> bool {
+        if self.unused_vm_steps == 0 {
+            if let Some(meter) = self.execution_meter.as_ref() {
+                self.unused_vm_steps = meter.take_vm_steps();
+                if self.unused_vm_steps == 0 {
+                    self.interrupt();
+                    return false;
+                }
+            } else {
+                self.unused_vm_steps = u64::MAX;
+            }
+        }
+        self.unused_vm_steps -= 1;
+        self.metrics.vm_steps = self.metrics.vm_steps.saturating_add(1);
+        true
+    }
+
+    pub(crate) fn return_unused_vm_steps(&mut self) {
+        let unused = std::mem::take(&mut self.unused_vm_steps);
+        if let Some(meter) = self.execution_meter.as_ref() {
+            meter.return_vm_steps(unused);
+        }
     }
 
     /// Parks the completion an instruction waits for and answers the result
@@ -2361,6 +2407,7 @@ impl Program {
         } else {
             dispatch_loop::<false>(self, state, pager, waker, false, false)
         };
+        state.return_unused_vm_steps();
         match &result {
             ProgramStep::Row => {}
             ProgramStep::Done => {
@@ -2434,7 +2481,7 @@ impl Program {
                     }
 
                     // Always increment VM steps for every loop iteration
-                    if !state.take_vm_step() {
+                    if !state.take_vm_step_in_loop() {
                         return program
                             .interrupted_during_step(state, pager)
                             .expect("budget interrupted execution");

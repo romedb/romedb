@@ -47,6 +47,7 @@ use crate::util::{
 use crate::vdbe::affinity::{
     apply_numeric_affinity, real_to_i64, try_for_float, Affinity, NumericParseResult, ParsedNumber,
 };
+use crate::vdbe::group_table::GroupTable;
 use crate::vdbe::hash_table::{
     HashEntry, HashInsertResult, HashTable, HashTableConfig, PendingHashInsert, DEFAULT_MEM_BUDGET,
 };
@@ -5990,6 +5991,7 @@ pub fn op_program(
         insn
     );
     let subprogram = subprogram.prepared_program()?;
+    state.return_unused_vm_steps();
     loop {
         match std::mem::take(state.active_op_state.program()) {
             OpProgramState::Start => {
@@ -6186,7 +6188,9 @@ pub fn op_string8(
     _pager: &Arc<Pager>,
 ) -> InsnResult {
     load_insn!(String8 { value, dest }, insn);
-    state.registers[*dest].set_text(Text::new(value.clone()))?;
+    if !state.registers[*dest].is_plain_text(value) {
+        state.registers[*dest].set_text(Text::new(value.clone()))?;
+    }
     state.pc += 1;
     Ok(InsnFunctionStepResult::Step)
 }
@@ -11576,20 +11580,14 @@ pub fn op_function(
                 value_destructor,
                 ..
             } => {
-                let arguments = turso_ext::LentValues::new(
+                let mut result = turso_ext::with_lent_values(
                     state.registers[*start_reg..*start_reg + arg_count]
                         .iter()
                         .map(|register| register.get_value().lend_ffi()),
+                    |argc, argv| unsafe {
+                        callback(context, argc, argv, context_destructor, value_destructor)
+                    },
                 );
-                let mut result = unsafe {
-                    callback(
-                        context,
-                        arg_count as i32,
-                        arguments.as_ptr(),
-                        context_destructor,
-                        value_destructor,
-                    )
-                };
                 let value = Value::from_ffi_ref(&result);
                 if let Some(value_destructor) = value_destructor {
                     unsafe { value_destructor(&mut result) };
@@ -18241,6 +18239,113 @@ pub fn op_hash_distinct(
         }
         IOResult::IO(io) => Ok(state.suspend_on_io(io)),
     }
+}
+
+pub fn op_group_table_open(
+    _program: &Program,
+    state: &mut ProgramState,
+    insn: &Insn,
+    _pager: &Arc<Pager>,
+) -> InsnResult {
+    load_insn!(GroupTableOpen { data }, insn);
+    state
+        .group_tables
+        .insert(data.group_table_id, GroupTable::new(data.max_groups));
+    state.pc += 1;
+    Ok(InsnFunctionStepResult::Step)
+}
+
+pub fn op_group_table_enter(
+    _program: &Program,
+    state: &mut ProgramState,
+    insn: &Insn,
+    _pager: &Arc<Pager>,
+) -> InsnResult {
+    load_insn!(GroupTableEnter { data, target_pc }, insn);
+    let found = group_table(&mut state.group_tables, data).enter(
+        &mut state.registers,
+        data.row_start_reg..data.row_start_reg + data.num_keys,
+        data.acc_start_reg..data.acc_start_reg + data.acc_count,
+        &data.collations,
+    )?;
+    state.pc = if found {
+        target_pc.as_offset_int()
+    } else {
+        state.pc + 1
+    };
+    Ok(InsnFunctionStepResult::Step)
+}
+
+pub fn op_group_table_add(
+    _program: &Program,
+    state: &mut ProgramState,
+    insn: &Insn,
+    _pager: &Arc<Pager>,
+) -> InsnResult {
+    load_insn!(GroupTableAdd { data, target_pc }, insn);
+    let added = group_table(&mut state.group_tables, data).add(
+        &mut state.registers,
+        data.row_start_reg..data.row_start_reg + data.row_count,
+        data.acc_start_reg..data.acc_start_reg + data.acc_count,
+    )?;
+    state.pc = if added {
+        state.pc + 1
+    } else {
+        target_pc.as_offset_int()
+    };
+    Ok(InsnFunctionStepResult::Step)
+}
+
+pub fn op_group_table_next(
+    _program: &Program,
+    state: &mut ProgramState,
+    insn: &Insn,
+    _pager: &Arc<Pager>,
+) -> InsnResult {
+    load_insn!(GroupTableNext { data, target_pc }, insn);
+    let next = group_table(&mut state.group_tables, data).next_row(
+        &mut state.registers,
+        data.row_start_reg..data.row_start_reg + data.row_count,
+        data.acc_start_reg..data.acc_start_reg + data.acc_count,
+    );
+    state.pc = match next {
+        Some(group) => {
+            state.registers[data.group_reg].set_int(group as i64);
+            state.pc + 1
+        }
+        None => target_pc.as_offset_int(),
+    };
+    Ok(InsnFunctionStepResult::Step)
+}
+
+pub fn op_group_table_take(
+    _program: &Program,
+    state: &mut ProgramState,
+    insn: &Insn,
+    _pager: &Arc<Pager>,
+) -> InsnResult {
+    load_insn!(GroupTableTake { data, target_pc }, insn);
+    state.pc = match state.registers[data.group_reg].get_value().as_int() {
+        Some(group) => {
+            group_table(&mut state.group_tables, data).take(
+                group as usize,
+                &mut state.registers,
+                data.acc_start_reg..data.acc_start_reg + data.acc_count,
+            );
+            target_pc.as_offset_int()
+        }
+        None => state.pc + 1,
+    };
+    Ok(InsnFunctionStepResult::Step)
+}
+
+fn group_table<'a>(
+    tables: &'a mut std::collections::HashMap<usize, GroupTable>,
+    data: &crate::vdbe::insn::GroupTableData,
+) -> &'a mut GroupTable {
+    tables
+        .get_mut(&data.group_table_id)
+        .expect("GroupTableOpen runs before the rows are read")
 }
 
 pub fn op_hash_build_finalize(

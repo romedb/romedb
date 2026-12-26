@@ -834,14 +834,13 @@ fn having_helper_aliases_reuse_projected_aggregates() {
     for output in ["sum(n)", "sum(n)+1"] {
         let sql = format!("SELECT {output} FROM docs GROUP BY k HAVING sum(n)>0");
         let plan = q(&c, &format!("EXPLAIN {sql}"));
-        assert_eq!(
-            plan.rows
-                .iter()
-                .filter(|row| row.get(1) == Some(&Value::String("AggStep".into())))
-                .count(),
-            1,
-            "{sql}"
-        );
+        let accumulators = plan
+            .rows
+            .iter()
+            .filter(|row| row.get(1) == Some(&Value::String("AggStep".into())))
+            .map(|row| format!("{:?}", row[4]))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(accumulators.len(), 1, "{sql}: {accumulators:?}");
     }
     assert_eq!(
         q(
@@ -924,4 +923,83 @@ fn distinct_grouped_aggregate_pages_match_native_and_validate_writes() {
         .unwrap();
     q(&c, "ROLLBACK");
     assert!(q(&c, "SELECT total FROM totals").rows.is_empty());
+}
+
+#[test]
+fn grouped_queries_do_not_compute_values_that_they_do_not_need() {
+    let db = Database::open(":memory:").unwrap();
+    let c = db.connect().unwrap();
+    q(&c, "CREATE TABLE u(x, y)");
+    q(&c, "INSERT INTO u VALUES('a',1),('c',2)");
+    q(&c, "CREATE TABLE c");
+    for row in [
+        "{g:1,name:'a',v:1}",
+        "{g:1,name:'b',v:2}",
+        "{g:2,name:'c',v:3}",
+        "{g:3,name:[1,2],v:4}",
+    ] {
+        q(&c, &format!("INSERT INTO c {row}"));
+    }
+    let integers = |rows: &[&[i64]]| {
+        rows.iter()
+            .map(|row| row.iter().copied().map(Value::Integer).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        q(&c, "SELECT g, count(*) AS n FROM c WHERE g < 3 GROUP BY g HAVING EXISTS(SELECT 1 FROM u WHERE u.x=c.name)").rows,
+        integers(&[&[1, 2], &[2, 1]])
+    );
+    assert_eq!(
+        q(&c, "SELECT g, v, count(*) AS n FROM c WHERE g < 3 GROUP BY g ORDER BY (SELECT y FROM u WHERE u.x=c.name) DESC, g").rows,
+        integers(&[&[2, 3, 1], &[1, 1, 2]])
+    );
+    assert_eq!(
+        q(&c, "SELECT g, count(DISTINCT CASE WHEN g<3 THEN lower(name) ELSE 'q' END) AS n FROM c GROUP BY g").rows,
+        integers(&[&[1, 2], &[2, 1], &[3, 1]])
+    );
+    assert_eq!(
+        q(
+            &c,
+            "SELECT g, sum(CASE WHEN g<3 THEN length(name) ELSE 0 END) AS n FROM c GROUP BY g"
+        )
+        .rows,
+        integers(&[&[1, 2], &[2, 1], &[3, 0]])
+    );
+    assert_eq!(
+        q(
+            &c,
+            "SELECT g, max(length(name)) AS n FROM c GROUP BY g LIMIT 2"
+        )
+        .rows,
+        integers(&[&[1, 1], &[2, 1]])
+    );
+    let rows = q(
+        &c,
+        "SELECT g, CASE WHEN g<3 THEN lower(name) ELSE 'none' END AS k, count(*) AS n FROM c GROUP BY g",
+    )
+    .rows;
+    assert_eq!(rows[2][1], Value::String("none".into()));
+}
+
+#[test]
+fn a_skipped_value_that_cannot_be_compared_does_not_matter_in_many_groups() {
+    let db = Database::open(":memory:").unwrap();
+    let c = db.connect().unwrap();
+    q(&c, "CREATE TABLE c");
+    for g in 0..1100 {
+        let name = if g == 1090 {
+            "[1]".into()
+        } else {
+            format!("'n{g}'")
+        };
+        q(&c, &format!("INSERT INTO c {{g:{g},name:{name}}}"));
+    }
+    let rows = q(
+        &c,
+        "SELECT g, max(CASE WHEN g<>1090 THEN lower(name) END) AS m FROM c GROUP BY g",
+    )
+    .rows;
+    assert_eq!(rows.len(), 1100);
+    assert_eq!(rows[1090][1], Value::Null);
+    assert_eq!(rows[1099][1], Value::String("n1099".into()));
 }

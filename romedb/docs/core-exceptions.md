@@ -7,6 +7,74 @@ below tracks upstream replacement candidates; no patch is removed from the
 existing pinned engine merely because a newer upstream revision contains a fix.
 No automatic removal or periodic monitoring is configured.
 
+## GROUP BY without sorting every row (2026-12-26)
+
+`GROUP BY` sorted all rows by key before it added them up. For `count`, `sum`, `total`, `avg`,
+`min` and `max` without `DISTINCT` and with ordinary comparisons, `plan_group_table` in
+`core/translate/group_by.rs` now keeps one row per group in a `GroupTable`
+(`core/vdbe/group_table.rs`), found by key. The groups are sorted at the end, so the result
+order is the same. When 16,384 groups are held (1,024 with `min` or `max`), rows of further
+groups go through the sorter as before. The opcodes are `GroupTableOpen`, `Enter`, `Add`, `Next`
+and `Take`.
+
+Aggregates are then computed while the rows are read. A query that can end before the last
+group, because of a `LIMIT` or because it is a subquery, still sorts first when an aggregate
+argument can fail, so that a row it never needed does not fail it.
+
+Keep this exception until upstream groups without sorting. The regressions are in
+`sqlite/conformance/sqlite-sqltests/groupby/group-in-memory.sqltest`.
+
+## Cursors look up their table once (2026-12-26)
+
+Three lookups in `core/mvcc` ran for each cursor or row and now run once or directly:
+
+- `MvccLazyCursor::btree_readable` keeps the result of `is_btree_allocated` for a scan.
+- `MvStore::tables_with_root_page` finds the tables of a root page. Opening a cursor read
+  every table of the database before.
+- `SortableIndexKey::compare` compares two columns directly.
+
+Keep this exception until upstream does the same. The regression for the page lookup is
+`mvcc_btree_read_dual_gate` in `core/mvcc/database/tests.rs`.
+
+## Optimized builds keep hash joins in memory (2026-12-26)
+
+Any build with debug assertions gave a hash join 32 KB, so that tests write to disk often. The
+RomeDB packages keep assertions on, so every larger join wrote its rows to temporary files.
+`core/build.rs` now sets `small_hash_join_memory` only for builds without optimization; other
+builds have the 64 MB of a release build. A join of 100,000 rows without an index went from
+347 to 206 ms.
+
+Keep this exception while the packages are built with assertions.
+
+## The step meter takes 64 steps at once (2026-12-26)
+
+`take_vm_step_in_loop` in `core/vdbe/mod.rs` takes 64 steps from the `ExecutionMeter` and gives
+the unused ones back before the caller sees the meter. Close to a limit it takes one at a time,
+so a statement stops at the same step as before.
+
+This belongs to the execution meter of this fork. The regression is
+`step_limits_are_exact_in_long_statements` in `romedb/tests/tests/execution_meter.rs`.
+
+## Small full-text segments use little memory (2026-12-26)
+
+`build_segment` in `core/index_method/fts/mod.rs` gave each segment writer 64 MiB, whose word
+table alone is 4 MiB that is cleared and read for one inserted document. `segment_memory_budget`
+now gives 16 bytes for each byte of text, from 256 KiB to 64 MiB. The writer also starts no
+helper thread to compress stored fields.
+
+Keep this exception until upstream sizes the writer by the text.
+
+## Smaller costs for each statement and page (2026-12-26)
+
+- `PageCache::needs_spill` stops counting when it has found enough pages.
+- `op_string8` leaves a register that has the same text already.
+- `debug_validate_cells_core` in `core/storage/btree.rs` reads the page type and limits once for
+  the page. It makes the same checks for each cell.
+- The SQL lexer and `blob_literal_bytes` in `sqlite/parser` read each hexadecimal digit
+  directly.
+
+None changes a result. Drop each one when upstream changes the same code.
+
 ## Scalar functions borrow their arguments (2026-12-26)
 
 `op_function` in `core/vdbe/execute.rs` copied every argument of an extension function into new
@@ -14,7 +82,7 @@ memory and freed it after the call. RomeDB reads the fields of a document throug
 functions, so a query that groups by one field and averages another copied each document three
 times.
 
-`LentValues` in `extensions/core/src/types.rs` now builds the arguments from the registers:
+`with_lent_values` in `extensions/core/src/types.rs` now builds the arguments from the registers:
 text and blobs point at the memory of the row. A function receives them as `*const Value` and
 could never keep or free them, so nothing changes for an extension. Aggregate functions still
 get copies.

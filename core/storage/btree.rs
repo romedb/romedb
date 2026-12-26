@@ -10082,15 +10082,30 @@ fn debug_validate_cells_core(page: &PageContent, usable_space: usize) {
         pointer_array_end,
         "cell content area overlaps cell pointer array"
     );
-    for i in 0..page.cell_count() {
-        let (offset, size) = page.cell_get_raw_region(i, usable_space).unwrap();
+    let cell_count = page.cell_count();
+    let page_type = page.page_type().unwrap();
+    let is_leaf = page.is_leaf();
+    let max_local = payload_overflow_threshold_max(page_type, usable_space);
+    let min_local = payload_overflow_threshold_min(page_type, usable_space);
+    let buf = page.as_ptr();
+    for i in 0..cell_count {
+        let (offset, size, _) = page
+            ._cell_get_raw_region_faster(
+                i,
+                usable_space,
+                cell_count,
+                max_local,
+                min_local,
+                page_type,
+            )
+            .unwrap();
         turso_assert_greater_than_or_equal!(
             offset,
             pointer_array_end,
             "cell overlaps cell pointer array",
             { "idx": i }
         );
-        let _buf = &page.as_ptr()[offset..offset + size];
+        let _buf = &buf[offset..offset + size];
         // E.g. the following table btree cell may just have two bytes:
         // Payload size 0 (stored as SerialTypeKind::ConstInt0)
         // Rowid 1 (stored as SerialTypeKind::ConstInt1)
@@ -10099,8 +10114,8 @@ fn debug_validate_cells_core(page: &PageContent, usable_space: usize) {
             "cell size should be at least 2 bytes",
             { "idx": i, "offset": offset, "buf": _buf }
         );
-        if page.is_leaf() {
-            turso_assert!(page.as_ptr()[offset] != 0);
+        if is_leaf {
+            turso_assert!(buf[offset] != 0);
         }
         turso_assert_less_than_or_equal!(
             offset + size,

@@ -694,6 +694,12 @@ mod field {
 
     /// Order of an encoded key relative to a path step, as in the sorted map.
     fn compare_key(raw: &[u8], step: &str) -> Option<Ordering> {
+        let (Some(first), Some(wanted)) = (raw.first(), step.as_bytes().first()) else {
+            return Some(raw.len().cmp(&step.len()));
+        };
+        if first != wanted && *first != b'\\' {
+            return Some(first.cmp(wanted));
+        }
         if !raw.contains(&b'\\') {
             return Some(raw.cmp(step.as_bytes()));
         }
@@ -718,7 +724,27 @@ mod field {
     }
 
     /// Position after the JSON value that starts at `at`.
-    fn value_end(bytes: &[u8], mut at: usize) -> Option<usize> {
+    fn value_end(bytes: &[u8], at: usize) -> Option<usize> {
+        scalar_end(bytes, at).or_else(|| any_value_end(bytes, at))
+    }
+
+    /// Position after a tagged string or integer, the most common members.
+    fn scalar_end(bytes: &[u8], at: usize) -> Option<usize> {
+        const STRING: &[u8] = b"{\"type\":\"String\",\"value\":\"";
+        const INTEGER: &[u8] = b"{\"type\":\"Integer\",\"value\":";
+        let rest = bytes.get(at..)?;
+        let end = if rest.starts_with(STRING) {
+            string_end(bytes, at + STRING.len() - 1)?
+        } else if rest.starts_with(INTEGER) {
+            let digits = &rest[INTEGER.len()..];
+            at + INTEGER.len() + digits.iter().position(|byte| *byte == b'}')?
+        } else {
+            return None;
+        };
+        (bytes.get(end) == Some(&b'}')).then_some(end + 1)
+    }
+
+    fn any_value_end(bytes: &[u8], mut at: usize) -> Option<usize> {
         match *bytes.get(at)? {
             b'"' => string_end(bytes, at),
             b'{' | b'[' => {

@@ -35,90 +35,130 @@ QUERY PLAN
 `--USE SORTER FOR GROUP BY
 
 BYTECODE
-addr  opcode                  p1  p2  p3  p4                                     p5  comment
-   0          Init             0  79   0                                          0  Start at 79
-   1          Null             0  18  25                                          0  r[18..25]=NULL
-   2          SorterOpen       0   6   0  k(2,B,B)                                0  cursor=0
-   3          Integer          0  13   0                                          0  r[13]=0; clear group by abort flag
-   4          Null             0  14  15                                          0  r[14..15]=NULL; initialize group by comparison registers to NULL
-   5          Gosub           33  75   0                                          0  ; go to clear accumulator subroutine
-   6          OpenRead         2  10   0  k(17,B,B,B,B,B,B,B,B,B,B,B,B,B,B,B,B)   0  table=lineitem, root=10, iDb=0
-   7          Rewind           2  15   0                                          0  Rewind table lineitem
-   8            Column         2  10  35                                          0  r[35]=lineitem.L_SHIPDATE
-   9            Gt            35  36  14  Binary                                  0  if r[35]>r[36] goto 14
-  10            ColumnRange    2   8  27  2                                       0  r[27..28]=lineitem.L_RETURNFLAG..L_LINESTATUS
-  11            ColumnRange    2   4  29  4                                       0  r[29..32]=lineitem.L_QUANTITY..L_TAX
-  12            MakeRecord    27   6  26                                          0  r[26]=mkrec(r[27..32])
-  13            SorterInsert   0  26   0  0                                       0  key=r[26]
-  14          Next             2   8   0                                          1
-  15          OpenPseudo       1  26   6                                          0  6 columns in r[26]
-  16          SorterSort       0  49   0                                          0
-  17            SorterData     0  26   1                                          0  r[26]=data
-  18            ColumnRange    1   0  37  2                                       0  r[37..38]=pseudo.column 0..column 1
-  19            Compare       14  37   2  k(2, Binary, Binary)                    0  r[14..15]==r[37..38]
-  20            Jump          21  25  21                                          0  ; start new group if comparison is not equal
-  21            Gosub         11  53   0                                          0  ; check if ended group had data, and output if so
-  22            Move          37  14   2                                          0  r[14..15]=r[37..38]
-  23            IfPos         13  78   0                                          0  r[13]>0 -> r[13]-=0, goto 78; check abort flag
-  24            Gosub         33  75   0                                          0  ; goto clear accumulator subroutine
-  25            ColumnRange    1   2  39  4                                       0  r[39..42]=pseudo.column 2..column 5
-  26            AggStep        0  39  18  sum                                     0  accum=r[18] step(r[39])
-  27            AggStep        0  40  19  sum                                     0  accum=r[19] step(r[40])
-  28            Copy          40  44   0                                          0  r[44]=r[40]
-  29            Copy          41  47   0                                          0  r[47]=r[41]
-  30            Subtract      46  47  45                                          0  r[45]=r[46]-r[47]
-  31            Multiply      44  45  43                                          0  r[43]=r[44]*r[45]
-  32            AggStep        0  43  20  sum                                     0  accum=r[20] step(r[43])
-  33            Copy          40  51   0                                          0  r[51]=r[40]
-  34            Copy          41  54   0                                          0  r[54]=r[41]
-  35            Subtract      53  54  52                                          0  r[52]=r[53]-r[54]
-  36            Multiply      51  52  49                                          0  r[49]=r[51]*r[52]
-  37            Copy          42  56   0                                          0  r[56]=r[42]
-  38            Add           55  56  50                                          0  r[50]=r[55]+r[56]
-  39            Multiply      49  50  48                                          0  r[48]=r[49]*r[50]
-  40            AggStep        0  48  21  sum                                     0  accum=r[21] step(r[48])
-  41            AggStep        0  39  22  avg                                     0  accum=r[22] step(r[39])
-  42            AggStep        0  40  23  avg                                     0  accum=r[23] step(r[40])
-  43            AggStep        0  41  24  avg                                     0  accum=r[24] step(r[41])
-  44            AggStep        0  57  25  count                                   0  accum=r[25] step(r[57])
-  45            If            12  47   0                                          0  if r[12] goto 47; don't emit group columns if continuing existing group
-  46            ColumnRange    1   0  16  2                                       0  r[16..17]=pseudo.column 0..column 1
-  47            Integer        1  12   0                                          0  r[12]=1; indicate data in accumulator
-  48          SorterNext       0  17   0                                          0
-  49          Gosub           11  53   0                                          0  ; emit row for final group
-  50          Goto             0  78   0                                          0  ; group by finished
-  51          Integer          1  13   0                                          0  r[13]=1
-  52        Return            11   0   0                                          0
-  53        IfPos             12  55   0                                          0  r[12]>0 -> r[12]-=0, goto 55; output group by row subroutine start
-  54      Return              11   0   0                                          0
-  55      AggFinal             0  18   0  sum                                     0  accum=r[18]
-  56      AggFinal             0  19   0  sum                                     0  accum=r[19]
-  57      AggFinal             0  20   0  sum                                     0  accum=r[20]
-  58      AggFinal             0  21   0  sum                                     0  accum=r[21]
-  59      AggFinal             0  22   0  avg                                     0  accum=r[22]
-  60      AggFinal             0  23   0  avg                                     0  accum=r[23]
-  61      AggFinal             0  24   0  avg                                     0  accum=r[24]
-  62      AggFinal             0  25   0  count                                   0  accum=r[25]
-  63      Copy                16   1   0                                          0  r[1]=r[16]
-  64      Copy                17   2   0                                          0  r[2]=r[17]
-  65      Copy                18   3   0                                          0  r[3]=r[18]
-  66      Copy                19   4   0                                          0  r[4]=r[19]
-  67      Copy                20   5   0                                          0  r[5]=r[20]
-  68      Copy                21   6   0                                          0  r[6]=r[21]
-  69      Copy                22   7   0                                          0  r[7]=r[22]
-  70      Copy                23   8   0                                          0  r[8]=r[23]
-  71      Copy                24   9   0                                          0  r[9]=r[24]
-  72      Copy                25  10   0                                          0  r[10]=r[25]
-  73      ResultRow            1  10   0                                          0  output=r[1..10]
-  74    Return                11   0   0                                          0
-  75    Null                   0  16  25                                          0  r[16..25]=NULL; clear accumulator subroutine start
-  76    Integer                0  12   0                                          0  r[12]=0
-  77  Return                  33   0   0                                          0
-  78  Halt                     0   0   0                                          0
-  79  Transaction              0   1   8                                          0  iDb=0 tx_mode=Read
-  80  String8                  0  36   0  1998-12-01                              0  r[36]='1998-12-01'
-  81  Integer                  1  46   0                                          0  r[46]=1
-  82  Integer                  1  53   0                                          0  r[53]=1
-  83  Integer                  1  55   0                                          0  r[55]=1
-  84  Integer                  1  57   0                                          0  r[57]=1
-  85  Goto                     0   1   0                                          0
+addr  opcode                             p1   p2  p3  p4                                     p5  comment
+   0          Init                        0  115   0                                          0  Start at 115
+   1          Null                        0   18  25                                          0  r[18..25]=NULL
+   2          GroupTableOpen     1073741824   27  18                                          0  max 16384 groups
+   3          SorterOpen                  0    7   0  k(2,B,B)                                0  cursor=0
+   4          Integer                     0   13   0                                          0  r[13]=0; clear group by abort flag
+   5          Null                        0   14  15                                          0  r[14..15]=NULL; initialize group by comparison registers to NULL
+   6          Gosub                      34  111   0                                          0  ; go to clear accumulator subroutine
+   7          OpenRead                    2   10   0  k(17,B,B,B,B,B,B,B,B,B,B,B,B,B,B,B,B)   0  table=lineitem, root=10, iDb=0
+   8          Rewind                      2   44   0                                          0  Rewind table lineitem
+   9            Column                    2   10  36                                          0  r[36]=lineitem.L_SHIPDATE
+  10            Gt                       36   37  43  Binary                                  0  if r[36]>r[37] goto 43
+  11            ColumnRange               2    8  27  2                                       0  r[27..28]=lineitem.L_RETURNFLAG..L_LINESTATUS
+  12            GroupTableEnter  1073741824   27  18  jmp=14                                  0  key r[27..29]
+  13            GroupTableAdd    1073741824   27  18  jmp=39                                  0  row r[27..29]
+  14            Column                    2    4  38                                          0  r[38]=lineitem.L_QUANTITY
+  15            AggStep                   0   38  18  sum                                     0  accum=r[18] step(r[38])
+  16            Column                    2    5  39                                          0  r[39]=lineitem.L_EXTENDEDPRICE
+  17            AggStep                   0   39  19  sum                                     0  accum=r[19] step(r[39])
+  18            Column                    2    5  41                                          0  r[41]=lineitem.L_EXTENDEDPRICE
+  19            Column                    2    6  44                                          0  r[44]=lineitem.L_DISCOUNT
+  20            Subtract                 43   44  42                                          0  r[42]=r[43]-r[44]
+  21            Multiply                 41   42  40                                          0  r[40]=r[41]*r[42]
+  22            AggStep                   0   40  20  sum                                     0  accum=r[20] step(r[40])
+  23            Column                    2    5  48                                          0  r[48]=lineitem.L_EXTENDEDPRICE
+  24            Column                    2    6  51                                          0  r[51]=lineitem.L_DISCOUNT
+  25            Subtract                 50   51  49                                          0  r[49]=r[50]-r[51]
+  26            Multiply                 48   49  46                                          0  r[46]=r[48]*r[49]
+  27            Column                    2    7  53                                          0  r[53]=lineitem.L_TAX
+  28            Add                      52   53  47                                          0  r[47]=r[52]+r[53]
+  29            Multiply                 46   47  45                                          0  r[45]=r[46]*r[47]
+  30            AggStep                   0   45  21  sum                                     0  accum=r[21] step(r[45])
+  31            Column                    2    4  54                                          0  r[54]=lineitem.L_QUANTITY
+  32            AggStep                   0   54  22  avg                                     0  accum=r[22] step(r[54])
+  33            Column                    2    5  55                                          0  r[55]=lineitem.L_EXTENDEDPRICE
+  34            AggStep                   0   55  23  avg                                     0  accum=r[23] step(r[55])
+  35            Column                    2    6  56                                          0  r[56]=lineitem.L_DISCOUNT
+  36            AggStep                   0   56  24  avg                                     0  accum=r[24] step(r[56])
+  37            AggStep                   0   57  25  count                                   0  accum=r[25] step(r[57])
+  38            Goto                      0   43   0                                          0
+  39            ColumnRange               2    4  29  4                                       0  r[29..32]=lineitem.L_QUANTITY..L_TAX
+  40            Null                      0   33   0                                          0  r[33]=NULL
+  41            MakeRecord               27    7  26                                          0  r[26]=mkrec(r[27..33])
+  42            SorterInsert              0   26   0  0                                       0  key=r[26]
+  43          Next                        2    9   0                                          1
+  44          Null                        0   29  32                                          0  r[29..32]=NULL
+  45          GroupTableNext     1073741824   27  18  jmp=49                                  0  r[33]=group
+  46          MakeRecord                 27    7  26                                          0  r[26]=mkrec(r[27..33])
+  47          SorterInsert                0   26   0  0                                       0  key=r[26]
+  48          Goto                        0   45   0                                          0
+  49          OpenPseudo                  1   26   7                                          0  7 columns in r[26]
+  50          SorterSort                  0   85   0                                          0
+  51            SorterData                0   26   1                                          0  r[26]=data
+  52            ColumnRange               1    0  58  2                                       0  r[58..59]=pseudo.column 0..column 1
+  53            Compare                  14   58   2  k(2, Binary, Binary)                    0  r[14..15]==r[58..59]
+  54            Jump                     55   59  55                                          0  ; start new group if comparison is not equal
+  55            Gosub                    11   89   0                                          0  ; check if ended group had data, and output if so
+  56            Move                     58   14   2                                          0  r[14..15]=r[58..59]
+  57            IfPos                    13  114   0                                          0  r[13]>0 -> r[13]-=0, goto 114; check abort flag
+  58            Gosub                    34  111   0                                          0  ; goto clear accumulator subroutine
+  59            Column                    1    6  33                                          0  r[33]=pseudo.column 6
+  60            GroupTableTake   1073741824   27  18  jmp=81                                  0  group r[33]
+  61            ColumnRange               1    2  60  4                                       0  r[60..63]=pseudo.column 2..column 5
+  62            AggStep                   0   60  18  sum                                     0  accum=r[18] step(r[60])
+  63            AggStep                   0   61  19  sum                                     0  accum=r[19] step(r[61])
+  64            Copy                     61   65   0                                          0  r[65]=r[61]
+  65            Copy                     62   68   0                                          0  r[68]=r[62]
+  66            Subtract                 67   68  66                                          0  r[66]=r[67]-r[68]
+  67            Multiply                 65   66  64                                          0  r[64]=r[65]*r[66]
+  68            AggStep                   0   64  20  sum                                     0  accum=r[20] step(r[64])
+  69            Copy                     61   72   0                                          0  r[72]=r[61]
+  70            Copy                     62   75   0                                          0  r[75]=r[62]
+  71            Subtract                 74   75  73                                          0  r[73]=r[74]-r[75]
+  72            Multiply                 72   73  70                                          0  r[70]=r[72]*r[73]
+  73            Copy                     63   77   0                                          0  r[77]=r[63]
+  74            Add                      76   77  71                                          0  r[71]=r[76]+r[77]
+  75            Multiply                 70   71  69                                          0  r[69]=r[70]*r[71]
+  76            AggStep                   0   69  21  sum                                     0  accum=r[21] step(r[69])
+  77            AggStep                   0   60  22  avg                                     0  accum=r[22] step(r[60])
+  78            AggStep                   0   61  23  avg                                     0  accum=r[23] step(r[61])
+  79            AggStep                   0   62  24  avg                                     0  accum=r[24] step(r[62])
+  80            AggStep                   0   78  25  count                                   0  accum=r[25] step(r[78])
+  81            If                       12   83   0                                          0  if r[12] goto 83; don't emit group columns if continuing existing group
+  82            ColumnRange               1    0  16  2                                       0  r[16..17]=pseudo.column 0..column 1
+  83            Integer                   1   12   0                                          0  r[12]=1; indicate data in accumulator
+  84          SorterNext                  0   51   0                                          0
+  85          Gosub                      11   89   0                                          0  ; emit row for final group
+  86          Goto                        0  114   0                                          0  ; group by finished
+  87          Integer                     1   13   0                                          0  r[13]=1
+  88        Return                       11    0   0                                          0
+  89        IfPos                        12   91   0                                          0  r[12]>0 -> r[12]-=0, goto 91; output group by row subroutine start
+  90      Return                         11    0   0                                          0
+  91      AggFinal                        0   18   0  sum                                     0  accum=r[18]
+  92      AggFinal                        0   19   0  sum                                     0  accum=r[19]
+  93      AggFinal                        0   20   0  sum                                     0  accum=r[20]
+  94      AggFinal                        0   21   0  sum                                     0  accum=r[21]
+  95      AggFinal                        0   22   0  avg                                     0  accum=r[22]
+  96      AggFinal                        0   23   0  avg                                     0  accum=r[23]
+  97      AggFinal                        0   24   0  avg                                     0  accum=r[24]
+  98      AggFinal                        0   25   0  count                                   0  accum=r[25]
+  99      Copy                           16    1   0                                          0  r[1]=r[16]
+ 100      Copy                           17    2   0                                          0  r[2]=r[17]
+ 101      Copy                           18    3   0                                          0  r[3]=r[18]
+ 102      Copy                           19    4   0                                          0  r[4]=r[19]
+ 103      Copy                           20    5   0                                          0  r[5]=r[20]
+ 104      Copy                           21    6   0                                          0  r[6]=r[21]
+ 105      Copy                           22    7   0                                          0  r[7]=r[22]
+ 106      Copy                           23    8   0                                          0  r[8]=r[23]
+ 107      Copy                           24    9   0                                          0  r[9]=r[24]
+ 108      Copy                           25   10   0                                          0  r[10]=r[25]
+ 109      ResultRow                       1   10   0                                          0  output=r[1..10]
+ 110    Return                           11    0   0                                          0
+ 111    Null                              0   16  25                                          0  r[16..25]=NULL; clear accumulator subroutine start
+ 112    Integer                           0   12   0                                          0  r[12]=0
+ 113  Return                             34    0   0                                          0
+ 114  Halt                                0    0   0                                          0
+ 115  Transaction                         0    1   8                                          0  iDb=0 tx_mode=Read
+ 116  String8                             0   37   0  1998-12-01                              0  r[37]='1998-12-01'
+ 117  Integer                             1   43   0                                          0  r[43]=1
+ 118  Integer                             1   50   0                                          0  r[50]=1
+ 119  Integer                             1   52   0                                          0  r[52]=1
+ 120  Integer                             1   57   0                                          0  r[57]=1
+ 121  Integer                             1   67   0                                          0  r[67]=1
+ 122  Integer                             1   74   0                                          0  r[74]=1
+ 123  Integer                             1   76   0                                          0  r[76]=1
+ 124  Integer                             1   78   0                                          0  r[78]=1
+ 125  Goto                                0    1   0                                          0

@@ -288,6 +288,35 @@ impl ExecutionMeter {
     }
 }
 
+/// Steps that a statement takes from its meter at once.
+const VM_STEPS_AT_ONCE: u64 = 64;
+
+impl ExecutionMeter {
+    /// Takes steps for a statement to run, or none when a budget is exhausted. Close to the
+    /// limit it takes one, so that statements that share the meter can use every step.
+    pub(crate) fn take_vm_steps(&self) -> u64 {
+        let used = self.state.vm_steps.load(Ordering::Relaxed);
+        let is_close_to_limit = self
+            .state
+            .max_vm_steps
+            .is_some_and(|limit| limit.saturating_sub(used) < 64 * VM_STEPS_AT_ONCE);
+        if is_close_to_limit {
+            return u64::from(self.take_vm_step());
+        }
+        if self.is_budget_exhausted() {
+            return 0;
+        }
+        saturating_add(&self.state.vm_steps, VM_STEPS_AT_ONCE);
+        VM_STEPS_AT_ONCE
+    }
+
+    pub(crate) fn return_vm_steps(&self, unused: u64) {
+        if unused > 0 {
+            self.state.vm_steps.fetch_sub(unused, Ordering::Relaxed);
+        }
+    }
+}
+
 fn saturating_add(counter: &AtomicU64, count: u64) {
     let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
         Some(value.saturating_add(count))

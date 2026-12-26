@@ -23,13 +23,14 @@ use turso_macros::{turso_assert_eq, AtomicEnum};
 
 const DEFAULT_SEED: u64 = 1337;
 
-// set to a *very* small 32KB, intentionally to trigger frequent spilling during tests
-#[cfg(debug_assertions)]
+// set to a *very* small 32KB, intentionally to trigger frequent spilling during tests.
+// An optimized build with assertions, such as the RomeDB distribution, gets the full budget.
+#[cfg(small_hash_join_memory)]
 pub const DEFAULT_MEM_BUDGET: usize = 32 * 1024;
 
 /// 64MB default memory budget for hash joins.
 /// TODO: make configurable via PRAGMA
-#[cfg(not(debug_assertions))]
+#[cfg(not(small_hash_join_memory))]
 pub const DEFAULT_MEM_BUDGET: usize = 64 * 1024 * 1024;
 const DEFAULT_BUCKETS: usize = 1024;
 /// Minimum number of partitions for grace hash join.
@@ -57,7 +58,7 @@ fn hash_text_nocase(hasher: &mut impl Hasher, text: &str) {
 
 /// Hash function for join keys using rapidhash
 /// Takes collation into account when hashing text values
-fn hash_join_key(key_values: &[ValueRef], collations: &[CollationSeq]) -> u64 {
+pub(crate) fn hash_join_key(key_values: &[ValueRef], collations: &[CollationSeq]) -> u64 {
     let mut hasher = RapidHasher::new(DEFAULT_SEED);
 
     for (idx, value) in key_values.iter().enumerate() {
@@ -178,7 +179,11 @@ fn values_equal_distinct(v1: ValueRef, v2: ValueRef, collation: CollationSeq) ->
     }
 }
 
-fn keys_equal_distinct(key1: &[Value], key2: &[ValueRef], collations: &[CollationSeq]) -> bool {
+pub(crate) fn keys_equal_distinct(
+    key1: &[Value],
+    key2: &[ValueRef],
+    collations: &[CollationSeq],
+) -> bool {
     if key1.len() != key2.len() {
         return false;
     }

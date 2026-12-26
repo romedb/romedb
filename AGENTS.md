@@ -250,7 +250,15 @@ estimate passes the limit stops with an interrupt before COMMIT, like the mutati
 Keep it until upstream can limit the log size of a transaction before its commit; the
 register has the regressions.
 
-Newest patches (2026-12-26): **scalar functions borrow their arguments** (`LentValues` in
+Newest patches (2026-12-26, second set): **GROUP BY without sorting every row**
+(`core/vdbe/group_table.rs`, `plan_group_table` in `core/translate/group_by.rs`), **cursors look
+up their table once** (`tables_with_root_page` in `core/mvcc/database/mod.rs`, `btree_readable`
+in `core/mvcc/cursor.rs`), **optimized builds keep hash joins in memory** (`core/build.rs`), **the
+step meter takes 64 steps at once** (`core/vdbe/mod.rs`), **small full-text segments use little
+memory** (`segment_memory_budget` in `core/index_method/fts/mod.rs`) and smaller costs for each
+statement and page. The register has the reasons and the regressions.
+
+Newer patches (2026-12-26): **scalar functions borrow their arguments** (`with_lent_values` in
 `extensions/core/src/types.rs`, used by `op_function`), **scans skip the version lookup when no
 row has versions** (`query_btree_version_is_valid` in `core/mvcc/database/mod.rs`) and **a
 statement tells which index it uses** (`Statement::queries_index_method` and `seeks_index` in
