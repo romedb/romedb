@@ -2,7 +2,7 @@
 
 Agent skills for [RomeDB](https://romedb.com). They teach Claude Code, Cursor, Codex and other coding agents to write correct RomeQL and to use the RomeDB clients well.
 
-Tested with RomeDB 0.2.41.
+Tested with RomeDB 0.2.42.
 
 ## Install
 
