@@ -449,6 +449,7 @@ impl Database {
         if self.manual_wal {
             engine.wal_auto_actions_disable();
         }
+        engine.execute(format!("PRAGMA cache_size=-{PAGE_CACHE_KIB}"))?;
         let connection = Connection {
             engine,
             manual_wal: self.manual_wal,
@@ -476,6 +477,10 @@ impl Database {
         Ok(connection)
     }
 }
+
+/// Memory for the pages of each connection. The engine keeps 2,000 pages by default, so a scan of
+/// a larger collection read its pages from the file again every time.
+const PAGE_CACHE_KIB: usize = 32 * 1024;
 
 const EARLIER_VALUE_FORMAT: &str = "this database was written by RomeDB 0.2.12 or earlier, whose stored values RomeDB 0.2.13 does not read; create a new database";
 
@@ -629,14 +634,16 @@ fn quote(name: &str) -> String {
 /// `bytes` as an SQL literal. Results of a search or a graph walk can have thousands.
 pub(crate) fn blob_literal(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut literal = String::with_capacity(bytes.len() * 2 + 3);
-    literal.push_str("x'");
-    for byte in bytes {
-        literal.push(DIGITS[usize::from(byte >> 4)] as char);
-        literal.push(DIGITS[usize::from(byte & 15)] as char);
-    }
-    literal.push('\'');
-    literal
+    let mut literal = Vec::with_capacity(bytes.len() * 2 + 3);
+    literal.extend_from_slice(b"x'");
+    literal.extend(bytes.iter().flat_map(|byte| {
+        [
+            DIGITS[usize::from(byte >> 4)],
+            DIGITS[usize::from(byte & 15)],
+        ]
+    }));
+    literal.push(b'\'');
+    String::from_utf8(literal).expect("hex digits are text")
 }
 fn canonical(name: &str) -> Result<String> {
     if name.is_empty()

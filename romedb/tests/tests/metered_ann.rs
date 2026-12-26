@@ -48,10 +48,10 @@ fn candidate_lookups_are_counted_before_outer_hits_in_cold_and_warm_queries() {
     // Every fresh connection has an empty graph cache; its second query is warm.
     for limit in [1, 5] {
         let c = db.connect().unwrap();
-        // ANN requests min(4 * limit, graph size) candidates. Each candidate
-        // requires one rowid lookup, then the materialized hit table is visited
-        // once per result. These expectations are independent of meter output.
-        let candidates = (4 * limit).min(5) as u64;
+        // The distances in the graph are exact and far apart, so only the
+        // candidates that are results are read again. Then the materialized hit
+        // table is visited once per result.
+        let candidates = limit as u64;
         for _ in 0..2 {
             let m = read(&c, &sql(limit), Some(candidates + limit as u64));
             let rows = m.outcome.unwrap().rows;

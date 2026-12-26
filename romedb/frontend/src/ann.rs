@@ -75,6 +75,20 @@ impl Config {
             "f32"
         }
     }
+    /// How many of the candidates, nearest first, need their stored vectors. The distances of
+    /// a full-precision graph are off by rounding only, so a candidate farther than the last
+    /// result by more than that cannot replace it.
+    fn candidates_that_can_be_results(&self, distances: &[f32], limit: usize) -> usize {
+        const ROUNDING: f32 = 1e-4;
+        let last_result = limit.checked_sub(1).and_then(|at| distances.get(at));
+        match (self.scalar_kind(), last_result) {
+            (ScalarKind::F32, Some(last)) => {
+                let farthest = last + ROUNDING * (1.0 + last.abs());
+                distances.partition_point(|distance| *distance <= farthest)
+            }
+            _ => distances.len(),
+        }
+    }
     fn scalar_kind(&self) -> ScalarKind {
         if self.compressed() {
             ScalarKind::F16
@@ -831,7 +845,10 @@ impl Connection {
                     .map_err(native)
                 })?;
                 let mut ordered = Vec::new();
-                for node in hits.keys {
+                let candidates = index
+                    .config()?
+                    .candidates_that_can_be_results(&hits.distances, limit);
+                for node in hits.keys.into_iter().take(candidates) {
                     // Candidate records are customer index reads, even though
                     // SQL lowering fetches them before the outer hit query runs.
                     // Graph loading/replay/traversal remain outside this meter.
@@ -891,6 +908,26 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_candidates_close_to_the_last_result_are_read_again() {
+        let config = |format: &str| Config {
+            dimensions: 2,
+            metric: "cosine".into(),
+            format: format.into(),
+        };
+        let distances = [0.1, 0.2, 0.3, 0.300_01, 0.31, 0.5];
+        let full = config(FORMAT);
+        for (limit, expected) in [(0, 6), (1, 1), (2, 2), (3, 4), (4, 4), (6, 6), (7, 6)] {
+            assert_eq!(
+                full.candidates_that_can_be_results(&distances, limit),
+                expected,
+                "{limit}"
+            );
+        }
+        let half = config(FORMAT_F16);
+        assert_eq!(half.candidates_that_can_be_results(&distances, 1), 6);
+    }
+
     #[test]
     fn graphs_built_by_one_or_more_threads_find_the_nearest_vectors() {
         const DIMENSIONS: usize = 24;

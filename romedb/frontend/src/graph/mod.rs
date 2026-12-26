@@ -450,20 +450,22 @@ impl Connection {
             };
             let id = EngineValue::Blob(encoded.clone());
             let exists = if self.engine.mvcc_enabled() {
-                self.run_customer(
+                self.count_customer_changes(
                     &format!(
-                        "UPDATE {} SET doc = doc WHERE id = ?1 RETURNING 1",
+                        "UPDATE {} SET doc = doc WHERE id = ?1",
                         quote(&node.storage)
                     ),
                     &[id],
-                )?
+                )? > 0
             } else {
-                self.run_customer(
-                    &format!("SELECT 1 FROM {} WHERE id = ?1", quote(&node.storage)),
-                    &[id],
-                )?
+                !self
+                    .run_customer(
+                        &format!("SELECT 1 FROM {} WHERE id = ?1", quote(&node.storage)),
+                        &[id],
+                    )?
+                    .is_empty()
             };
-            if exists.is_empty() {
+            if !exists {
                 return Err(constraint(format!(
                     "edge {} {field} {} does not exist",
                     c.name,
