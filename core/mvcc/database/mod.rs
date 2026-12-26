@@ -6076,6 +6076,9 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
         row_id: &RowKey,
         tx_id: TxID,
     ) -> bool {
+        if matches!(row_id, RowKey::Int(_)) && self.rows.is_empty() {
+            return true;
+        }
         let tx = self
             .txs
             .get(&tx_id)
