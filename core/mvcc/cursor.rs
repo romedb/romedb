@@ -553,6 +553,7 @@ pub struct MvccLazyCursor<Clock: LogicalClock + 'static, A: ConcurrentAllocator 
     mv_cursor_type: MvccCursorType,
     table_id: MVTableId,
     tx_id: u64,
+    btree_readable: bool,
     /// Reusable immutable record, used to allow better allocation strategy.
     reusable_immutable_record: Option<ImmutableRecord>,
     /// Eq-only table seek copies the occupying payload under the version lock.
@@ -627,6 +628,7 @@ impl<Clock: LogicalClock + 'static, A: ConcurrentAllocator> MvccLazyCursor<Clock
             table_id,
             reusable_immutable_record: None,
             eq_seek_row: None,
+            btree_readable: false,
             btree_cursor,
             null_flag: false,
             creating_new_rowid: false,
@@ -840,6 +842,11 @@ impl<Clock: LogicalClock + 'static, A: ConcurrentAllocator> MvccLazyCursor<Clock
         // (`visible_from <= observed_boundary`). A cursor that opened before checkpoint publish
         // materialization therefore stays version-store-only for its whole life and never seeks
         // the page its read mark can't see. See `MvStore::is_btree_readable_at`.
+        // Once true this stays true: the snapshot and the read mark of the transaction do not
+        // change, and a binding they can see is kept until the transaction ends.
+        if self.btree_readable {
+            return true;
+        }
         let begin_ts = self.db.read_snapshot_ts(self.tx_id);
         let read_mark = self.db.read_tx_mark(self.tx_id);
         if !self
@@ -854,6 +861,7 @@ impl<Clock: LogicalClock + 'static, A: ConcurrentAllocator> MvccLazyCursor<Clock
             };
             self.btree_cursor.set_root_page(root as i64);
         }
+        self.btree_readable = true;
         true
     }
 

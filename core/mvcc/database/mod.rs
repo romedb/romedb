@@ -26,7 +26,6 @@ use crate::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use crate::sync::Arc;
 use crate::sync::{Mutex, RwLock};
 use crate::translate::plan::IterationDirection;
-use crate::types::compare_immutable;
 use crate::types::IOCompletions;
 use crate::types::IOResult;
 use crate::types::IOResultOr;
@@ -34,6 +33,7 @@ use crate::types::ImmutableRecord;
 use crate::types::ImmutableRecordRef;
 use crate::types::IndexInfo;
 use crate::types::SeekResult;
+use crate::types::{cmp_in_column, compare_immutable};
 use crate::Completion;
 use crate::File;
 use crate::IOExt;
@@ -50,6 +50,7 @@ use crate::{
 use crate::{Connection, Pager, SyncMode};
 use rustc_hash::FxHashMap as HashMap;
 use rustc_hash::FxHashSet as HashSet;
+use smallvec::SmallVec;
 use std::collections::{BTreeSet, HashMap as StdHashMap};
 use std::fmt::Debug;
 use std::marker::PhantomData;
@@ -227,11 +228,7 @@ impl SortableIndexKey {
             let lhs_value = lhs.next().expect("we already checked length")?;
             let rhs_value = rhs.next().expect("we already checked length")?;
 
-            let cmp = compare_immutable(
-                std::iter::once(&lhs_value),
-                std::iter::once(&rhs_value),
-                &self.metadata.key_info[i..i + 1],
-            );
+            let cmp = cmp_in_column(&lhs_value, &rhs_value, &self.metadata.key_info[i]);
 
             if cmp != std::cmp::Ordering::Equal {
                 return Ok(cmp);
@@ -4380,6 +4377,7 @@ pub struct MvStore<Clock: LogicalClock, A: ConcurrentAllocator = TursoAllocator>
     ///
     /// Versioned root bindings; passive checkpoints update these at publish, not during collection.
     pub table_id_to_rootpage: SkipMap<MVTableId, RootEntry, BasicComparator, A>,
+    tables_with_root_page: RwLock<HashMap<u64, SmallVec<[MVTableId; 1]>>>,
     /// Unlike table rows which are stored in a single map, we have a separate map for every index
     /// because operations like last() on an index are much easier when we don't have to take the
     /// table identifier into account.
@@ -4615,6 +4613,10 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
         Ok(Self {
             rows: SkipMap::new_in(alloc.clone()),
             table_id_to_rootpage,
+            tables_with_root_page: RwLock::new(HashMap::from_iter([(
+                1,
+                smallvec::smallvec![SQLITE_SCHEMA_MVCC_TABLE_ID],
+            )])),
             index_rows: SkipMap::new_in(alloc.clone()),
             index_rows_epoch: AtomicU64::new(0),
             txs: SkipMap::new_in(alloc.clone()),
@@ -4700,14 +4702,33 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
             return Some(root_page.into());
         }
         let root_page = root_page as u64;
-        self.table_id_to_rootpage
+        self.tables_with_root_page
+            .read()
+            .get(&root_page)?
             .iter()
+            .filter_map(|table_id| self.table_id_to_rootpage.get(table_id))
             .filter(|entry| {
                 let e = entry.value();
                 e.root_page == Some(root_page) && (e.is_live() || snapshot_ts < e.end)
             })
             .min_by_key(|entry| entry.value().end)
             .map(|entry| *entry.key())
+    }
+
+    /// Every cursor asks for the table of its root page, so the tables of a page are kept
+    /// together. This must run before the table gets the page. A table that lost the page stays
+    /// in the list until the page gets another table: readers check each table's own entry.
+    fn add_table_with_root_page(&self, root_page: u64, table_id: MVTableId) {
+        let mut tables_with_root_page = self.tables_with_root_page.write();
+        let tables = tables_with_root_page.entry(root_page).or_default();
+        tables.retain(|other| {
+            *other != table_id
+                && self
+                    .table_id_to_rootpage
+                    .get(other)
+                    .is_some_and(|entry| entry.value().root_page == Some(root_page))
+        });
+        tables.push(table_id);
     }
 
     /// Snapshot timestamp (`begin_ts`) of the given transaction, or `u64::MAX` if it is not
@@ -4748,6 +4769,9 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
     /// uncheckpointed-create with `None`). Visible to every snapshot. Checkpoint-time
     /// allocation of a real root page goes through [`Self::record_rootpage_alloc`] instead.
     pub fn insert_table_id_to_rootpage(&self, table_id: MVTableId, root_page: Option<u64>) {
+        if let Some(root_page) = root_page {
+            self.add_table_with_root_page(root_page, table_id);
+        }
         self.table_id_to_rootpage
             .insert(table_id, RootEntry::live(root_page));
         self.bump_next_table_id_below(table_id, root_page);
@@ -4777,6 +4801,7 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
         begin_ts: u64,
         materialized_at: WalPos,
     ) {
+        self.add_table_with_root_page(root_page, table_id);
         self.table_id_to_rootpage.insert(
             table_id,
             RootEntry {

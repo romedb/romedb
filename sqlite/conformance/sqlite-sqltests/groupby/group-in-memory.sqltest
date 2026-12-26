@@ -1,0 +1,236 @@
+@database :memory:
+
+# Rows are not sorted when their groups fit in memory. Groups that do not fit are sorted.
+
+setup rows {
+    CREATE TABLE t(id INTEGER PRIMARY KEY, k, s TEXT, n INTEGER, r REAL);
+    INSERT INTO t
+        WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 18000)
+        SELECT i,
+               CASE i % 7 WHEN 0 THEN NULL WHEN 1 THEN 1 WHEN 2 THEN 1.0 WHEN 3 THEN '1'
+                          WHEN 4 THEN x'31' WHEN 5 THEN 'a' ELSE 'A ' END,
+               CASE i % 4 WHEN 0 THEN 'Rome' WHEN 1 THEN 'rome' WHEN 2 THEN 'rome  ' ELSE 'ROME' END,
+               i * 7919 % 17011,
+               i / 7.0
+        FROM c;
+}
+
+@setup rows
+test group-in-memory-mixed-key-types {
+    SELECT typeof(k), k, count(*), sum(n), min(n), max(n) FROM t GROUP BY k;
+}
+expect {
+    null||2571|21832357|3|16991
+    integer|1|5144|43732250|0|17008
+    text|1|2572|21865871|2|17010
+    text|A |2571|21868797|15|17006
+    text|a|2571|21837193|1|17009
+    blob|1|2571|21856622|10|17001
+}
+
+@setup rows
+test group-in-memory-nocase-key {
+    SELECT s, count(*), sum(n), id FROM t GROUP BY s COLLATE NOCASE;
+}
+expect {
+    rome|13500|114811589|1
+    rome  |4500|38181501|2
+}
+
+@setup rows
+test group-in-memory-rtrim-key {
+    SELECT s, count(*), sum(n), id FROM t GROUP BY s COLLATE RTRIM;
+}
+expect {
+    ROME|4500|38332055|3
+    Rome|4500|38159400|4
+    rome|9000|76501635|1
+}
+
+@setup rows
+test group-in-memory-more-groups-than-the-table-holds {
+    SELECT count(*), sum(c), sum(s), round(sum(m * n)), min(first), max(first) FROM (SELECT n, count(*) AS c, sum(id) AS s, total(r) AS m, id AS first FROM t GROUP BY n);
+}
+expect {
+    17011|18000|162009000|196759657633.0|1|17011
+}
+
+@setup rows
+test group-in-memory-more-groups-than-the-table-holds-in-order {
+    SELECT n, count(*), sum(id), id FROM t GROUP BY n LIMIT 5 OFFSET 16990;
+}
+expect {
+    16990|1|9963|9963
+    16991|1|16779|16779
+    16992|1|6584|6584
+    16993|1|13400|13400
+    16994|1|3205|3205
+}
+
+@setup rows
+test group-in-memory-more-groups-than-the-table-holds-descending {
+    SELECT n, count(*), avg(id) FROM t GROUP BY n ORDER BY n DESC LIMIT 5;
+}
+expect {
+    17010|1|10195.0
+    17009|1|3379.0
+    17008|1|13574.0
+    17007|1|6758.0
+    17006|1|16953.0
+}
+
+@setup rows
+test group-in-memory-min-max-over-more-groups-than-the-table-holds {
+    SELECT count(*), sum(a), sum(b), sum(d) FROM (SELECT n % 3000 AS g, min(id) AS a, max(id) AS b, count(*) AS d FROM t GROUP BY n % 3000);
+}
+expect {
+    3000|16096980|38027144|18000
+}
+
+@setup rows
+test group-in-memory-bare-column-of-min-and-max {
+    SELECT n % 5, round(min(r), 6), id FROM t GROUP BY n % 5;
+}
+expect {
+    0|0.571429|4
+    1|0.428571|3
+    2|0.857143|6
+    3|0.285714|2
+    4|0.142857|1
+}
+
+@setup rows
+test group-in-memory-having {
+    SELECT n % 100 AS g, count(*), sum(n) FROM t GROUP BY g HAVING count(*) > 180 AND g < 20 ORDER BY sum(n), g LIMIT 8;
+}
+expect {
+    4|181|1529424
+    16|181|1529996
+    13|181|1532753
+    18|181|1533658
+    15|182|1536430
+    19|181|1540439
+    8|182|1548856
+    0|182|1550700
+}
+
+@setup rows
+test group-in-memory-filter-clause {
+    SELECT n % 4, count(*) FILTER (WHERE id % 2 = 0), sum(n) FILTER (WHERE k IS NULL), max(r) FILTER (WHERE id < 0) FROM t GROUP BY n % 4;
+}
+expect {
+    0|2248|5487948|
+    1|2250|5450350|
+    2|2251|5436774|
+    3|2251|5457285|
+}
+
+@setup rows
+test group-in-memory-null-and-empty-aggregates {
+    SELECT id % 3, sum(NULL), total(NULL), avg(NULL), count(NULL), min(NULL), max(NULL) FROM t GROUP BY id % 3;
+}
+expect {
+    0||0.0||0||
+    1||0.0||0||
+    2||0.0||0||
+}
+
+@setup rows
+test group-in-memory-two-keys-in-different-orders {
+    SELECT n % 3 AS a, id % 2 AS b, count(*), sum(n) FROM t GROUP BY a, b ORDER BY a DESC, b;
+}
+expect {
+    2|0|3002|25452418
+    2|1|2996|25509130
+    1|0|3002|25453523
+    1|1|3001|25562473
+    0|0|2996|25434960
+    0|1|3003|25580586
+}
+
+@setup rows
+test group-in-memory-no-rows {
+    SELECT n, count(*) FROM t WHERE id < 0 GROUP BY n;
+}
+expect {
+}
+
+@setup rows
+test group-in-memory-no-aggregates {
+    SELECT n % 6 FROM t GROUP BY n % 6;
+}
+expect {
+    0
+    1
+    2
+    3
+    4
+    5
+}
+
+@setup rows
+test group-in-memory-distinct-and-text-aggregates-still-sort {
+    SELECT id % 3, count(DISTINCT n), length(group_concat(s)) FROM t GROUP BY id % 3;
+}
+expect {
+    0|6000|32999
+    1|6000|32999
+    2|6000|32999
+}
+
+@setup rows
+test group-in-memory-correlated-subquery-runs-again {
+    SELECT v, (SELECT sum(c) FROM (SELECT count(*) AS c FROM t WHERE id <= v GROUP BY n % 3)) FROM (SELECT 3 AS v UNION ALL SELECT 10 UNION ALL SELECT 0);
+}
+expect {
+    3|3
+    10|10
+    0|
+}
+
+@setup rows
+test group-in-memory-sum-changes-to-real {
+    SELECT id % 2, sum(CASE WHEN id < 100 THEN n ELSE r END) = total(CASE WHEN id < 100 THEN n ELSE r END) FROM t GROUP BY id % 2;
+}
+expect {
+    0|1
+    1|1
+}
+
+@setup rows
+test group-in-memory-integer-overflow {
+    SELECT id % 2, sum(9223372036854775807) FROM t GROUP BY id % 2;
+}
+expect error {
+    integer overflow
+}
+
+setup failing_rows {
+    CREATE TABLE f(id INTEGER PRIMARY KEY, g, n);
+    INSERT INTO f VALUES (1, 1, 5), (2, 1, 7), (3, 2, -9223372036854775807 - 1), (4, 2, 1);
+}
+
+@setup failing_rows
+test group-in-memory-limit-ends-before-a-row-that-fails {
+    SELECT g, sum(abs(n)) FROM f GROUP BY g LIMIT 1;
+}
+expect {
+    1|12
+}
+
+@setup failing_rows
+test group-in-memory-union-limit-ends-before-a-row-that-fails {
+    SELECT 0, 0 UNION ALL SELECT g, sum(abs(n)) FROM f GROUP BY g LIMIT 2;
+}
+expect {
+    0|0
+    1|12
+}
+
+@setup failing_rows
+test group-in-memory-row-that-fails {
+    SELECT g, sum(abs(n)) FROM f GROUP BY g;
+}
+expect error {
+    integer overflow
+}

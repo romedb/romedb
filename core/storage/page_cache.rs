@@ -479,9 +479,15 @@ impl PageCache {
 
         // Slow path: do the full count since our estimate suggests we might need to spill.
         // The actual count may be lower than evictable_count due to locked/pinned pages.
-        self.count_evictable_pages() < needed_evictable
+        self.map
+            .values()
+            .filter(|&&entry_ptr| Self::evictable(unsafe { &(*entry_ptr).page }))
+            .take(needed_evictable)
+            .count()
+            < needed_evictable
     }
 
+    #[cfg(feature = "aristo-instr")]
     #[inline]
     /// Count pages that can be evicted without spilling.
     ///

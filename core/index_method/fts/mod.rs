@@ -968,6 +968,16 @@ fn bounded_query_limit(limit: Option<i64>, live_docs: u64) -> usize {
 
 // ============================ cursor ============================
 
+/// The segment writer clears and walks a table of words whose size follows this budget, 4 MiB
+/// for the default one. The table grows when a segment has more words than expected.
+fn segment_memory_budget(text_bytes: usize) -> usize {
+    const SMALLEST: usize = 256 * 1024;
+    const BUDGET_PER_TEXT_BYTE: usize = 16;
+    text_bytes
+        .saturating_mul(BUDGET_PER_TEXT_BYTE)
+        .clamp(SMALLEST, DEFAULT_MEMORY_BUDGET_BYTES)
+}
+
 /// One document buffered for the next segment build.
 #[derive(Clone)]
 struct BufferedDoc {
@@ -2132,7 +2142,12 @@ impl FtsCursor {
         let index = Index::create(
             build_dir.clone(),
             self.schema.clone(),
-            IndexSettings::default(),
+            IndexSettings {
+                // Most segments hold a few documents, and starting a thread takes longer than
+                // compressing them. The setting does not change the stored bytes.
+                docstore_compress_dedicated_thread: false,
+                ..Default::default()
+            },
         )
         .map_err(|e| build_dir.write_error(e, "FTS build index"))?;
         // The segment writer pulls tokenizers off `segment.index()`, so the
@@ -2140,7 +2155,8 @@ impl FtsCursor {
         self.register_tokenizers(&index);
         let segment_id = self.mint_segment_id();
         let segment = index.segment(index.new_segment_meta(segment_id, 0));
-        let mut writer = SegmentWriter::for_segment(DEFAULT_MEMORY_BUDGET_BYTES, segment)
+        let text_bytes = self.doc_buffer.iter().map(|doc| doc.text_bytes).sum();
+        let mut writer = SegmentWriter::for_segment(segment_memory_budget(text_bytes), segment)
             .map_err(|e| build_dir.write_error(e, "FTS segment writer"))?;
         let identity_base = self.mint_identity_base();
         let mut added = 0u32;

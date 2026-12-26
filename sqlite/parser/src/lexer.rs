@@ -924,7 +924,11 @@ impl<'a> Lexer<'a> {
             b'x' | b'X' if self.peek() == Some(b'\'') => {
                 self.eat_and_assert(|b| b == b'\'');
                 let start_hex = self.offset;
-                self.eat_while(|b| b.is_ascii_hexdigit());
+                let rest = &self.input[start_hex..];
+                self.offset += rest
+                    .iter()
+                    .position(|b| !b.is_ascii_hexdigit())
+                    .unwrap_or(rest.len());
 
                 match self.peek() {
                     Some(b'\'') => {

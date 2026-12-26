@@ -825,10 +825,16 @@ pub fn blob_literal_bytes(blob: &str) -> impl Iterator<Item = u8> + '_ {
     blob_literal_hex(blob)
         .as_bytes()
         .chunks_exact(2)
-        .map(|pair| {
-            let hex_byte = std::str::from_utf8(pair).expect("parser validated hex string");
-            u8::from_str_radix(hex_byte, 16).expect("parser validated hex digit")
-        })
+        .map(|pair| hex_digit_value(pair[0]) << 4 | hex_digit_value(pair[1]))
+}
+
+fn hex_digit_value(digit: u8) -> u8 {
+    match digit {
+        b'0'..=b'9' => digit - b'0',
+        b'a'..=b'f' => digit - b'a' + 10,
+        b'A'..=b'F' => digit - b'A' + 10,
+        _ => panic!("parser validated hex digit"),
+    }
 }
 
 /// Textual comparison operator in an expression

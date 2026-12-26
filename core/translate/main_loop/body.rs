@@ -158,7 +158,15 @@ fn emit_loop_source<'a>(
             //   SELECT col1, col2, SUM(col3) FROM table GROUP BY col1
             //   - col1 is added first (from GROUP BY)
             //   - col2 is added second (non-aggregate, in SELECT, not in GROUP BY)
-            for (expr, _) in t_ctx.non_aggregate_expressions.iter() {
+            let num_keys = plan.group_by.as_ref().unwrap().exprs.len();
+            let label_group_found = program.allocate_label();
+            for (i, (expr, _)) in t_ctx.non_aggregate_expressions.iter().enumerate() {
+                if let (true, Some(data)) = (i == num_keys, row_source.group_table()) {
+                    program.emit_insn(Insn::GroupTableEnter {
+                        data: Box::new(data.clone()),
+                        target_pc: label_group_found,
+                    });
+                }
                 let key_reg = cur_reg;
                 cur_reg += 1;
                 translate_expr(
@@ -175,8 +183,29 @@ fn emit_loop_source<'a>(
                     sort_cursor,
                     sorter_column_count,
                     reg_sorter_key,
+                    group_table,
                     ..
                 } => {
+                    let label_row_done = program.allocate_label();
+                    if let Some(data) = group_table {
+                        if data.row_count == num_keys {
+                            program.emit_insn(Insn::GroupTableEnter {
+                                data: Box::new(data.clone()),
+                                target_pc: label_group_found,
+                            });
+                        }
+                        let label_no_room = program.allocate_label();
+                        program.emit_insn(Insn::GroupTableAdd {
+                            data: Box::new(data.clone()),
+                            target_pc: label_no_room,
+                        });
+                        program.preassign_label_to_next_insn(label_group_found);
+                        emit_aggregate_steps(program, t_ctx, plan, data.acc_start_reg)?;
+                        program.emit_insn(Insn::Goto {
+                            target_pc: label_row_done,
+                        });
+                        program.preassign_label_to_next_insn(label_no_room);
+                    }
                     // Sorter path: store only unique leaf columns from aggregate args.
                     // Full expressions are re-evaluated from the pseudo cursor during aggregation.
                     for leaf_expr in t_ctx.agg_leaf_columns.iter() {
@@ -190,6 +219,10 @@ fn emit_loop_source<'a>(
                             &t_ctx.resolver,
                         )?;
                     }
+                    program.emit_insn(Insn::Null {
+                        dest: start_reg + *sorter_column_count - 1,
+                        dest_end: None,
+                    });
                     sorter_insert(
                         program,
                         start_reg,
@@ -197,6 +230,7 @@ fn emit_loop_source<'a>(
                         *sort_cursor,
                         *reg_sorter_key,
                     );
+                    program.preassign_label_to_next_insn(label_row_done);
                 }
                 GroupByRowSource::MainLoop { .. } => {
                     for agg in plan.aggregates.iter() {
@@ -288,49 +322,7 @@ fn emit_loop_source<'a>(
             // a more complex expression. Some examples: length(sum(x)), sum(x) + avg(y), sum(x) + 1, etc.
             // The result of those more complex expressions depends on the final result of the aggregate, so we don't translate the complete expressions here.
             // Instead, we accumulate the intermediate results of all aggreagates, and evaluate any expressions that do not contain aggregates.
-            for (i, agg) in plan.aggregates.iter().enumerate() {
-                let reg = start_reg + i;
-
-                // FILTER: skip AggStep if filter condition is false
-                let filter_skip_label = if let Some(filter_expr) = &agg.filter_expr {
-                    let label = program.allocate_label();
-                    let filter_reg = program.alloc_register();
-                    translate_expr(
-                        program,
-                        Some(&plan.table_references),
-                        filter_expr,
-                        filter_reg,
-                        &t_ctx.resolver,
-                    )?;
-                    program.emit_insn(Insn::IfNot {
-                        reg: filter_reg,
-                        target_pc: label,
-                        jump_if_null: true,
-                    });
-                    Some(label)
-                } else {
-                    None
-                };
-
-                translate_aggregation_step(
-                    program,
-                    &plan.table_references,
-                    AggArgumentSource::new_from_expression(&agg.func, &agg.args, &agg.distinctness),
-                    reg,
-                    &t_ctx.resolver,
-                    agg.fraction_reg,
-                )?;
-                if let Distinctness::Distinct { ctx } = &agg.distinctness {
-                    let ctx = ctx
-                        .as_ref()
-                        .expect("distinct aggregate context not populated");
-                    program.preassign_label_to_next_insn(ctx.label_on_conflict);
-                }
-
-                if let Some(label) = filter_skip_label {
-                    program.preassign_label_to_next_insn(label);
-                }
-            }
+            emit_aggregate_steps(program, t_ctx, plan, start_reg)?;
 
             let label_emit_nonagg_only_once = if let Some(flag) = t_ctx.reg_nonagg_emit_once_flag {
                 let if_label = program.allocate_label();
@@ -451,6 +443,58 @@ fn emit_loop_source<'a>(
             Ok(())
         }
     }
+}
+
+fn emit_aggregate_steps(
+    program: &mut ProgramBuilder,
+    t_ctx: &TranslateCtx,
+    plan: &SelectPlan,
+    start_reg: usize,
+) -> Result<()> {
+    for (i, agg) in plan.aggregates.iter().enumerate() {
+        let reg = start_reg + i;
+
+        // FILTER: skip AggStep if filter condition is false
+        let filter_skip_label = if let Some(filter_expr) = &agg.filter_expr {
+            let label = program.allocate_label();
+            let filter_reg = program.alloc_register();
+            translate_expr(
+                program,
+                Some(&plan.table_references),
+                filter_expr,
+                filter_reg,
+                &t_ctx.resolver,
+            )?;
+            program.emit_insn(Insn::IfNot {
+                reg: filter_reg,
+                target_pc: label,
+                jump_if_null: true,
+            });
+            Some(label)
+        } else {
+            None
+        };
+
+        translate_aggregation_step(
+            program,
+            &plan.table_references,
+            AggArgumentSource::new_from_expression(&agg.func, &agg.args, &agg.distinctness),
+            reg,
+            &t_ctx.resolver,
+            agg.fraction_reg,
+        )?;
+        if let Distinctness::Distinct { ctx } = &agg.distinctness {
+            let ctx = ctx
+                .as_ref()
+                .expect("distinct aggregate context not populated");
+            program.preassign_label_to_next_insn(ctx.label_on_conflict);
+        }
+
+        if let Some(label) = filter_skip_label {
+            program.preassign_label_to_next_insn(label);
+        }
+    }
+    Ok(())
 }
 
 fn offset_continue_label(t_ctx: &TranslateCtx<'_>, plan: &SelectPlan) -> Option<BranchOffset> {

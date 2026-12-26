@@ -904,10 +904,10 @@ impl Value {
                 Ok(Value::build_text(text.to_string()))
             }
             ExtValueType::Blob => {
-                let Some(blob) = v.to_blob() else {
+                let Some(blob) = v.blob_ref() else {
                     return Ok(Value::Null);
                 };
-                Ok(Value::from_slice(&blob)?)
+                Ok(Value::from_slice(blob)?)
             }
             ExtValueType::Error => {
                 let Some(err) = v.to_error_details() else {

@@ -1488,6 +1488,20 @@ fn mvcc_btree_read_dual_gate() {
     // Once lwm passes the drop, the retired old binding is reclaimed; the live owner remains.
     assert_eq!(store.gc_rootpage_entries(drop), 1);
     assert_eq!(store.get_table_id_from_root_page(root as i64), new_id);
+
+    // The next owner of the page replaces the removed one in the list of its tables.
+    let next_id = MVTableId::from(-102_i64);
+    store.retire_rootpage(new_id, drop + 30);
+    store.record_rootpage_alloc(next_id, root, drop + 31, mark(3, 20));
+    assert_eq!(
+        store.tables_with_root_page.read()[&root].as_slice(),
+        [new_id, next_id]
+    );
+    assert_eq!(
+        store.get_table_id_from_root_page_at(root as i64, drop + 29),
+        new_id
+    );
+    assert_eq!(store.get_table_id_from_root_page(root as i64), next_id);
 }
 
 #[test]
