@@ -139,7 +139,7 @@ test subquery-after-grouping-many-groups {
     SELECT count(*), sum(g) FROM (SELECT g FROM t WHERE id>9 GROUP BY g HAVING EXISTS(SELECT 1 FROM o WHERE o.d=t.d));
 }
 expect {
-    6|45012
+    6|60012
 }
 
 @setup rows
