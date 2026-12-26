@@ -145,6 +145,8 @@ pub struct Resolver<'a> {
     /// The `needs_custom_type_decode` flag is true for hash-join payload registers
     /// that contain raw encoded values and need DECODE applied when read.
     pub expr_to_reg_cache: Vec<CachedExprReg<'a>>,
+    /// Columns of a group that its output subqueries read, at any depth.
+    columns_of_group: Vec<CachedExprReg<'a>>,
     /// Maps register indices to column affinities for expression index evaluation.
     /// Populated temporarily during UPDATE new-image expression index key computation,
     /// where column references have been rewritten to Expr::Register and comparison
@@ -300,6 +302,7 @@ impl<'a> Resolver<'a> {
             symbol_table,
             expr_to_reg_cache_enabled: false,
             expr_to_reg_cache: Vec::new(),
+            columns_of_group: Vec::new(),
             register_affinities: HashMap::default(),
             register_collations: HashMap::default(),
             subquery_affinities: RefCell::new(HashMap::default()),
@@ -343,8 +346,9 @@ impl<'a> Resolver<'a> {
             attached_databases: self.attached_databases,
             non_main_schema_cache: RefCell::new(HashMap::default()),
             symbol_table: self.symbol_table,
-            expr_to_reg_cache_enabled: false,
-            expr_to_reg_cache: Vec::new(),
+            expr_to_reg_cache_enabled: !self.columns_of_group.is_empty(),
+            expr_to_reg_cache: self.columns_of_group.clone(),
+            columns_of_group: self.columns_of_group.clone(),
             register_affinities: HashMap::default(),
             register_collations: HashMap::default(),
             subquery_affinities: RefCell::new(self.subquery_affinities.borrow().clone()),
@@ -372,6 +376,7 @@ impl<'a> Resolver<'a> {
             symbol_table: self.symbol_table,
             expr_to_reg_cache_enabled: self.expr_to_reg_cache_enabled,
             expr_to_reg_cache: self.expr_to_reg_cache.clone(),
+            columns_of_group: self.columns_of_group.clone(),
             register_affinities: self.register_affinities.clone(),
             register_collations: self.register_collations.clone(),
             subquery_affinities: RefCell::new(self.subquery_affinities.borrow().clone()),
@@ -538,6 +543,14 @@ impl<'a> Resolver<'a> {
 
     pub(crate) fn enable_expr_to_reg_cache(&mut self) {
         self.expr_to_reg_cache_enabled = true;
+    }
+
+    pub(crate) fn keep_columns_of_group(&mut self, columns: &[ast::Expr]) {
+        let cached = self
+            .expr_to_reg_cache
+            .iter()
+            .filter(|entry| columns.contains(&entry.expr));
+        self.columns_of_group.extend(cached.cloned());
     }
 
     /// Start collecting aggregates that this query's subqueries find to belong

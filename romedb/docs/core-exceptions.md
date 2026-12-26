@@ -7,6 +7,19 @@ below tracks upstream replacement candidates; no patch is removed from the
 existing pinned engine merely because a newer upstream revision contains a fix.
 No automatic removal or periodic monitoring is configured.
 
+## Subqueries after grouping read columns that are not selected (2026-12-26)
+
+A subquery in `HAVING` or `ORDER BY` of a grouped query runs once per group, after the rows were
+read. When it read a column that the query does not select, it read a cursor that was already at
+the end, so `HAVING EXISTS (SELECT 1 FROM o WHERE o.d = t.d)` found no groups.
+`find_columns_read_by_grouped_output_subqueries` in `core/translate/plan.rs` now collects those
+columns, also from nested and `FROM` subqueries. `GROUP BY` stores them with
+each group, and `Resolver::columns_of_group` in `core/translate/emitter/mod.rs` gives the stored
+values to the subqueries at any depth.
+
+Keep this exception until upstream returns the right groups. The regressions are in
+`sqlite/conformance/sqlite-sqltests/groupby/subqueries-after-grouping.sqltest`.
+
 ## GROUP BY without sorting every row (2026-12-26)
 
 `GROUP BY` sorted all rows by key before it added them up. For `count`, `sum`, `total`, `avg`,
