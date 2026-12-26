@@ -530,3 +530,118 @@ impl Value {
         }
     }
 }
+
+/// A value that a caller lends to an extension function for one call.
+#[cfg(feature = "core_only")]
+#[derive(Clone, Copy)]
+pub enum LentValue<'a> {
+    Null,
+    Integer(i64),
+    Float(f64),
+    Text(&'a str),
+    Blob(&'a [u8]),
+}
+
+/// Arguments of one call. Text and blobs stay in the memory of the caller, so they must
+/// not be freed with [`Value::__free_internal_type`].
+#[cfg(feature = "core_only")]
+pub struct LentValues<'a> {
+    values: Vec<Value>,
+    _headers: Vec<LentHeader>,
+    _caller: std::marker::PhantomData<&'a [u8]>,
+}
+
+#[cfg(feature = "core_only")]
+enum LentHeader {
+    None,
+    Text(TextValue),
+    Blob(Blob),
+}
+
+#[cfg(feature = "core_only")]
+impl<'a> LentValues<'a> {
+    pub fn new(lent: impl Iterator<Item = LentValue<'a>> + Clone) -> Self {
+        let headers: Vec<LentHeader> = lent
+            .clone()
+            .map(|value| match value {
+                LentValue::Text(text) => {
+                    LentHeader::Text(TextValue::new(text.as_ptr(), text.len()))
+                }
+                LentValue::Blob(blob) => {
+                    LentHeader::Blob(Blob::new(blob.as_ptr(), blob.len() as u64))
+                }
+                _ => LentHeader::None,
+            })
+            .collect();
+        let values = lent
+            .zip(&headers)
+            .map(|(value, header)| match (value, header) {
+                (LentValue::Integer(int), _) => Value::from_integer(int),
+                (LentValue::Float(float), _) => Value::from_float(float),
+                (_, LentHeader::Text(text)) => Value {
+                    value_type: ValueType::Text,
+                    value: ValueData { text },
+                },
+                (_, LentHeader::Blob(blob)) => Value {
+                    value_type: ValueType::Blob,
+                    value: ValueData { blob },
+                },
+                _ => Value::null(),
+            })
+            .collect();
+        Self {
+            values,
+            _headers: headers,
+            _caller: std::marker::PhantomData,
+        }
+    }
+
+    /// Null without arguments.
+    pub fn as_ptr(&self) -> *const Value {
+        if self.values.is_empty() {
+            std::ptr::null()
+        } else {
+            self.values.as_ptr()
+        }
+    }
+}
+
+#[cfg(all(test, feature = "core_only"))]
+mod lent_tests {
+    use super::*;
+
+    #[test]
+    fn lent_values_read_like_owned_ones_and_keep_the_memory_of_the_caller() {
+        let (text, blob) = (String::from("caf\u{e9}"), vec![0u8, 1, 255]);
+        let lent = LentValues::new(
+            [
+                LentValue::Null,
+                LentValue::Integer(-7),
+                LentValue::Float(1.5),
+                LentValue::Text(&text),
+                LentValue::Text(""),
+                LentValue::Blob(&blob),
+                LentValue::Blob(&[]),
+            ]
+            .into_iter(),
+        );
+        let values = unsafe { std::slice::from_raw_parts(lent.as_ptr(), 7) };
+        assert_eq!(values[0].value_type(), ValueType::Null);
+        assert_eq!(values[1].to_integer(), Some(-7));
+        assert_eq!(values[2].to_float(), Some(1.5));
+        assert_eq!(values[3].to_text(), Some(text.as_str()));
+        assert_eq!(values[3].to_text().unwrap().as_ptr(), text.as_ptr());
+        assert_eq!(values[4].to_text(), Some(""));
+        assert_eq!(values[5].blob_ref(), Some(blob.as_slice()));
+        assert_eq!(values[5].blob_ref().unwrap().as_ptr(), blob.as_ptr());
+        assert_eq!(values[6].blob_ref(), Some([].as_slice()));
+        drop(lent);
+        assert_eq!(
+            (text.as_str(), blob.as_slice()),
+            ("caf\u{e9}", [0, 1, 255].as_slice())
+        );
+        assert!(LentValues::new(std::iter::empty::<LentValue>().fuse())
+            .as_ptr()
+            .is_null());
+    }
+}

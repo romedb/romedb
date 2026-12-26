@@ -11576,23 +11576,16 @@ pub fn op_function(
                 value_destructor,
                 ..
             } => {
-                let mut ext_values = Vec::with_capacity(arg_count);
-                if arg_count != 0 {
-                    let register_slice = &state.registers[*start_reg..*start_reg + arg_count];
-                    for ov in register_slice.iter() {
-                        ext_values.push(ov.get_value().to_ffi());
-                    }
-                }
-                let argv_ptr = if ext_values.is_empty() {
-                    std::ptr::null()
-                } else {
-                    ext_values.as_ptr()
-                };
+                let arguments = turso_ext::LentValues::new(
+                    state.registers[*start_reg..*start_reg + arg_count]
+                        .iter()
+                        .map(|register| register.get_value().lend_ffi()),
+                );
                 let mut result = unsafe {
                     callback(
                         context,
                         arg_count as i32,
-                        argv_ptr,
+                        arguments.as_ptr(),
                         context_destructor,
                         value_destructor,
                     )
@@ -11602,9 +11595,6 @@ pub fn op_function(
                     unsafe { value_destructor(&mut result) };
                 } else {
                     unsafe { result.__free_internal_type() };
-                }
-                for ext_value in ext_values {
-                    unsafe { ext_value.__free_internal_type() };
                 }
                 state.registers[*dest].set_value(value?);
             }

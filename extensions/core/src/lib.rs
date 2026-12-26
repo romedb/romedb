@@ -14,6 +14,8 @@ pub use turso_macros::VfsDerive;
 pub use turso_macros::{
     register_extension, scalar, AggregateDerive, ScalarDerive, VTabModuleDerive,
 };
+#[cfg(feature = "core_only")]
+pub use types::{LentValue, LentValues};
 pub use types::{ResultCode, StepResult, Value, ValueType};
 #[cfg(feature = "vfs")]
 pub use vfs_modules::{
