@@ -5553,7 +5553,7 @@ dependencies = [
 
 [[package]]
 name = "romedb"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "h3o",
  "half",
@@ -5574,7 +5574,7 @@ dependencies = [
 
 [[package]]
 name = "romedb-c"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "romedb",
  "romedb-protocol",
@@ -5583,7 +5583,7 @@ dependencies = [
 
 [[package]]
 name = "romedb-cli"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "libc",
  "mimalloc",
@@ -5604,7 +5604,7 @@ dependencies = [
 
 [[package]]
 name = "romedb-node"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "mimalloc",
  "napi",
@@ -5616,7 +5616,7 @@ dependencies = [
 
 [[package]]
 name = "romedb-protocol"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "romedb",
  "serde",
@@ -5625,7 +5625,7 @@ dependencies = [
 
 [[package]]
 name = "romedb-python"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "pyo3",
  "romedb",
@@ -5635,7 +5635,7 @@ dependencies = [
 
 [[package]]
 name = "romedb-service"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "bytes",
  "http-body-util",
@@ -5656,7 +5656,7 @@ dependencies = [
 
 [[package]]
 name = "romedb-tests"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "romedb",
  "romeql-parser",
@@ -5666,7 +5666,7 @@ dependencies = [
 
 [[package]]
 name = "romeql-parser"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "serde",
  "thiserror 2.0.16",
