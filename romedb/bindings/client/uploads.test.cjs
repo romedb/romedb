@@ -3,6 +3,10 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { connect, ClientError, createUploader, uploadToSession, UploadError } = require('./client.cjs');
 const { crc64nvme } = require('./uploads.cjs');
+const { openFileSource } = require('./file-source.cjs');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const org = '11111111-1111-4111-8111-111111111111', database = '22222222-2222-4222-8222-222222222222';
 const cloud = `https://cloud.romedb.com/v1/organizations/${org}/databases/${database}`;
@@ -293,4 +297,44 @@ test('db.files.upload opens a session and sends the bytes from the backend itsel
   // After the session is open, only the session token is used.
   assert.ok(world.requests.every(request => request.authorization === `Bearer ${world.session.token}`));
   await assert.rejects(db.files.upload(data), /name is required/);
+});
+
+function folder(t) { const made = fs.mkdtempSync(path.join(os.tmpdir(), 'romedb-upload-')); t.after(() => fs.rmSync(made, { recursive: true, force: true })); return made; }
+
+test('db.files.uploadPath sends a file on disk and names it after its path', async t => {
+  const data = bytes(2200), world = service({ size: 2200 }), declared = [], file = path.join(folder(t), 'report.pdf');
+  fs.writeFileSync(file, data);
+  const fetch = async (url, init) => {
+    if (String(url) === `${cloud}/files/uploads`) { declared.push(JSON.parse(init.body)); return json(world.session, 201); }
+    return world.fetch(url, init);
+  };
+  const db = await connect({ url: cloud, token: 'header.payload.signature', fetch, warm: false });
+  const stored = await db.files.uploadPath(file, { mediaType: 'application/pdf' });
+  assert.deepEqual(new Uint8Array(stored.bytes), data);
+  assert.equal(stored.sentChecksum, checksum(data));
+  assert.deepEqual({ ...declared[0], id: 0 }, { id: 0, mediaType: 'application/pdf', name: 'report.pdf', size: 2200 });
+  await assert.rejects(db.files.uploadPath(path.dirname(file)), /regular file|EISDIR/);
+  await assert.rejects(db.files.uploadPath(`${file}.missing`), { code: 'ENOENT' });
+});
+
+test('db.files.uploadPath stops when the file changes, and publishes nothing', async t => {
+  for (const change of [file => fs.truncateSync(file, 1500), file => fs.appendFileSync(file, 'more')]) {
+    const world = service({ size: 3000 }), file = path.join(folder(t), 'log.txt');
+    fs.writeFileSync(file, bytes(3000));
+    let changed = false;
+    world.hooks.put = () => { if (!changed) { changed = true; change(file); } };
+    const fetch = async (url, init) => String(url) === `${cloud}/files/uploads` ? json(world.session, 201) : world.fetch(url, init);
+    const db = await connect({ url: cloud, token: 'header.payload.signature', fetch, warm: false });
+    await assert.rejects(db.files.uploadPath(file, { concurrency: 1, checksum: false }), error => error instanceof UploadError && error.code === 'UPLOAD_SOURCE' && !error.recoverable);
+    assert.equal(world.file, null);
+  }
+});
+
+test('a file over 4 GiB keeps its size and its last bytes', async t => {
+  const file = path.join(folder(t), 'large.bin'), size = 5_000_000_000;
+  const handle = fs.openSync(file, 'w'); fs.ftruncateSync(handle, size); fs.writeSync(handle, 'END!', size - 4); fs.closeSync(handle);
+  const source = await openFileSource(file);
+  assert.equal(source.size, size);
+  assert.equal(Buffer.from(await source.part(size - 4, size)).toString(), 'END!');
+  await source.close();
 });

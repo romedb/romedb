@@ -18,7 +18,7 @@ romedb serve app.romedb --create
 import { connect } from '@romedb/client';
 
 const db = await connect({ url: 'http://127.0.0.1:4321/v1/database', token });
-const file = await db.files.upload(await fs.openAsBlob('report.pdf'), { name: 'report.pdf', mediaType: 'application/pdf' });
+const file = await db.files.uploadPath('report.pdf', { mediaType: 'application/pdf' });
 const { url } = await db.files.createDownloadUrl(file.id);
 const rows = await db.read([{ sql: 'SELECT id, name, size FROM romedb_files' }]);
 ```

@@ -242,8 +242,14 @@ export interface FileJob {
 export interface DatabaseFiles {
   /** Opens an upload session for one file. Give the result to the browser's `authorize` callback. */
   createUploadSession(declaration: UploadDeclaration, options?: RequestOptions): Promise<UploadSession>;
-  /** Uploads bytes this process holds. In Node.js, `fs.openAsBlob(path)` gives a Blob of a file on disk. */
+  /** Uploads bytes this process holds. For a file on disk in Node.js, use `uploadPath`. */
   upload(source: Blob | ArrayBuffer | ArrayBufferView, options?: Omit<UploadDeclaration, 'name' | 'size'> & Omit<TransferOptions, 'fetch'> & { name?: string; timeoutMs?: number }): Promise<ManagedFile>;
+  /**
+   * Uploads a file on disk, in Node.js. It reads one part at a time, so the file can be larger
+   * than memory. `name` defaults to the last part of the path. Do not use `fs.openAsBlob` with
+   * `upload` for this: Node cuts a Blob of a file over 4 GiB without an error.
+   */
+  uploadPath(path: string, options?: Omit<UploadDeclaration, 'name' | 'size'> & Omit<TransferOptions, 'fetch'> & { name?: string; timeoutMs?: number }): Promise<ManagedFile>;
   uploadStatus(uploadId: string, options?: RequestOptions): Promise<UploadStatus>;
   completeUpload(uploadId: string, options?: RequestOptions): Promise<ManagedFile>;
   abortUpload(uploadId: string, options?: RequestOptions): Promise<UploadStatus>;
