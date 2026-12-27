@@ -63,6 +63,8 @@ jobs:
   test:
     name: Test on ${{ matrix.system }} with Node ${{ matrix.node }}
     needs: build
+    # One system without a build does not stop the tests of the others.
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
