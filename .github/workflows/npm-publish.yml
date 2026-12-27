@@ -20,6 +20,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      version: ${{ steps.packages.outputs.version }}
     steps:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -30,6 +32,7 @@ jobs:
       # Publish the release's own package assets, so npm and the GitHub release
       # carry the same qualified files. The release flow builds and checks them.
       - name: Download and check the release's packages
+        id: packages
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
@@ -72,6 +75,7 @@ jobs:
               if (problems.length) { console.error(`::error::${problems.join("; ")}`); process.exit(1); }'
           done
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       # No npm token: npm accepts this workflow's identity (OIDC) and adds provenance.
       # A version that is already on npm is skipped, so a failed run can be re-run.
       # @romedb/node depends on this exact @romedb/client and on the builds for other
@@ -94,3 +98,43 @@ jobs:
             fi
             npm publish "./romedb-$package-$VERSION.tgz" --access public --tag "$tag"
           done
+  installed:
+    name: Install from npm on ${{ matrix.runner }}
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, windows-2025, ubuntu-22.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions: {}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.19.0
+      - name: Install and run
+        env:
+          VERSION: ${{ needs.publish.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir app && cd app && npm init --yes > /dev/null
+          # The registry can take some minutes to show a new version, and npm skips an
+          # optional build that it cannot find, so start again without node_modules.
+          cat > check.cjs <<'CHECK'
+          const { Database, Record } = require('@romedb/node');
+          const database = new Database('app.romedb');
+          database.execute('INSERT INTO posts DOCUMENT $doc', { $doc: { id: new Record('posts', 'p1'), title: 'Hello' } });
+          const version = database.execute('SELECT romedb_version(), (SELECT title FROM posts)').rows[0];
+          database.close();
+          if (version[0] !== process.env.VERSION || version[1] !== 'Hello') throw new Error(String(version));
+          console.log(process.platform, process.arch, version.join(' '));
+          CHECK
+          for attempt in $(seq 1 30); do
+            rm -rf node_modules package-lock.json app.romedb*
+            if npm install --prefer-online --no-audit --no-fund "@romedb/node@$VERSION" && node check.cjs; then exit 0; fi
+            sleep 20
+          done
+          exit 1
