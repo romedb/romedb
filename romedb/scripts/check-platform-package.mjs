@@ -37,10 +37,12 @@ const { Database, AsyncDatabase, Record } = require('@romedb/node');
 const { openEmbedded } = require('@romedb/node/embedded-client');
 const database = new Database('app.romedb');
 database.execute('INSERT INTO posts DOCUMENT $doc', { $doc: { id: new Record('posts', 'p1'), title: 'Xin chào', visits: 1n } });
-assert.deepEqual(database.query('SELECT title, visits FROM posts').rows, [['Xin chào', 1n]]);
+assert.deepEqual(database.execute('SELECT title, visits FROM posts').rows, [['Xin chào', 1n]]);
 database.close();
-openEmbedded('app.romedb').then(async client => {
-  assert.deepEqual((await client.query('SELECT count(*) FROM posts')).rows, [[1n]]);
+openEmbedded({ path: 'embedded.romedb', create: true }).then(async client => {
+  await client.writeAtomic([{ sql: "INSERT INTO posts DOCUMENT {title: 'Hello'}" }]);
+  const { results } = await client.read([{ sql: 'SELECT title FROM posts' }]);
+  assert.deepEqual(results[0].rows, [['Hello']]);
   await client.close();
 });
 `);

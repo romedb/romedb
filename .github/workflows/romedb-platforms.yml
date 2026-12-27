@@ -47,7 +47,8 @@ jobs:
           build="target/${{ matrix.target }}/romedb-production"
           licenses=()
           case "${{ matrix.system }}" in
-            darwin-arm64) strip -S "$build/libromedb_node.dylib" "$build/romedb"
+            darwin-arm64) install_name_tool -id @rpath/romedb.node "$build/libromedb_node.dylib"
+              strip -S "$build/libromedb_node.dylib" "$build/romedb"
               codesign --force --sign - "$build/libromedb_node.dylib" "$build/romedb" ;;
             linux-arm64) strip --strip-debug "$build/libromedb_node.so" "$build/romedb" ;;
             win32-x64) llvm-strip --strip-debug "$build/romedb_node.dll" "$build/romedb.exe"
