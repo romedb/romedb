@@ -135,7 +135,7 @@ impl From<bool> for DoubleQuotedDml {
 
 /// The column name of a `SELECT` around a subquery whose aggregates must not move out of it.
 /// RomeDB writes it when it turns the assignments of an `UPDATE`, which are per row, into a query.
-pub const PER_ROW_COLUMN: &str = "__romedb_per_row";
+pub const PER_ROW_COLUMN: &str = "__turso_internal_per_row";
 
 /// Aggregates that belong to a query and were found in its subqueries.
 struct CollectedAggregates {

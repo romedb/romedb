@@ -21,6 +21,8 @@ outer aggregate can be in the `WHERE` of a subquery. Both were refused, as `no s
 - `move_aggregate_to_enclosing_query` in `core/translate/emitter/mod.rs` gives an aggregate to the
   nearest query with its columns, at any depth, instead of always the next query.
 - `PER_ROW_COLUMN` in the same file is the column name of a `SELECT` whose aggregates stay inside.
+  Its name does not begin with `__romedb_`, because RomeDB treats such names as text that it has
+  already rewritten.
   RomeDB runs the assignments of a document `UPDATE` in a query, and there
   `SET n = (SELECT count(d.v) FROM lookup)` must count once per row.
 - `SelectPlan::aggregates_of_columns` keeps the results for subqueries inside subqueries.
