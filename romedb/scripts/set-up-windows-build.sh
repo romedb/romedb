@@ -14,7 +14,8 @@ bin="$folder/llvm-mingw/bin"
 "$bin/x86_64-w64-mingw32-dlltool" -d "$folder/node/node.def" -l "$folder/node/libnode.dll.a"
 touch "$folder/node/libnode.dll"
 sudo apt-get install --yes --no-install-recommends libclang1-18
-libclang=$(find /usr/lib/llvm-18/lib /usr/lib/x86_64-linux-gnu -name 'libclang*.so*' | head -n 1)
+libclang=$(find /usr/lib/llvm-18/lib /usr/lib/x86_64-linux-gnu -name 'libclang.so*' -o -name 'libclang-18.so*' | head -n 1)
+test -n "$libclang"
 mkdir -p "$folder/libclang"
 ln -s "$libclang" "$folder/libclang/libclang.so"
 target=x86_64_pc_windows_gnullvm
