@@ -7,6 +7,27 @@ below tracks upstream replacement candidates; no patch is removed from the
 existing pinned engine merely because a newer upstream revision contains a fix.
 No automatic removal or periodic monitoring is configured.
 
+## Subqueries use names and aggregates of the outer query (2026-12-27)
+
+A subquery in `HAVING` or `ORDER BY` can use a name from the outer select list, such as `big` in
+`SELECT b, max(a) AS big FROM t GROUP BY b HAVING EXISTS (SELECT 1 FROM v WHERE x = big)`, and an
+outer aggregate can be in the `WHERE` of a subquery. Both were refused, as `no such column` and
+`misuse of aggregate function`. The changes:
+
+- `OuterQueryReference::select_names` in `core/translate/plan.rs` has the names, and
+  `find_select_name` in `core/translate/expr/binding.rs` uses one where no column of the same or
+  a nearer query has the name. `count(*)` cannot be used by name yet: in the subquery it looks the
+  same as the subquery's own `count(*)`.
+- `move_aggregate_to_enclosing_query` in `core/translate/emitter/mod.rs` gives an aggregate to the
+  nearest query with its columns, at any depth, instead of always the next query.
+- `SelectPlan::aggregates_of_columns` keeps the results for subqueries inside subqueries.
+- An aggregate that a subquery hands up is not added when the outer query already has it. Two
+  copies of `max(a)` turned off the rule that `b` in `SELECT max(a), b` is from the row with the
+  maximum, so `SELECT max(a), b FROM t HAVING (SELECT max(t.a)) > 1` returned a wrong `b`.
+
+Keep this exception until upstream accepts these queries. The regressions are in
+`sqlite/conformance/sqlite-sqltests/subquery/select-names-in-subqueries.sqltest`.
+
 ## Columns of a missing row can be NULL in an index search (2026-12-27)
 
 An index search such as `n.x > t.id` leaves out its NULL check when the value cannot be NULL. The
@@ -120,7 +141,7 @@ read. When it read a column that the query does not select, it read a cursor tha
 the end, so `HAVING EXISTS (SELECT 1 FROM o WHERE o.d = t.d)` found no groups.
 `find_columns_read_by_grouped_output_subqueries` in `core/translate/plan.rs` now collects those
 columns, also from nested and `FROM` subqueries. `GROUP BY` stores them with
-each group, and `Resolver::columns_of_group` in `core/translate/emitter/mod.rs` gives the stored
+each group, and `Resolver::values_of_group` in `core/translate/emitter/mod.rs` gives the stored
 values to the subqueries at any depth.
 
 Keep this exception until upstream returns the right groups. The regressions are in
@@ -993,3 +1014,10 @@ in their review files. Their SHA-256 values are respectively
 and `b6771224bade4381592906cbc16962add85819f1881e56860bc02a10a992d881`.
 The frontend WASI wiring patch is
 `68adbabbe59c6c2b6b160aa3b12f046e8af17bef2aad6f790d1bddb9b9efa0a1`.
+
+## Two conformance tests that differ by SQLite version (2026-12-27)
+
+`correlated-exists-inequality-expression-errors` fails for two JSON expressions when our own test
+runner compares with the SQLite 3.54.1 of `rusqlite` 0.41. That version turns `EXISTS` into a join
+and does not evaluate the bad expression. RomeDB gives the error, as SQLite 3.45.1 does. The
+reference version of the engine is 3.50.4, so the engine needs no change.

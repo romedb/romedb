@@ -7,7 +7,7 @@ use turso_parser::ast::{self, Expr, ResolveType, SubqueryType, TableInternalId, 
 use super::collate::{resolve_comparison_collseq_with_resolver, CollationSeq};
 use super::emitter::Resolver;
 use super::optimizer::Optimizable;
-use super::plan::TableReferences;
+use super::plan::{OuterQueryReference, TableReferences};
 #[cfg(all(feature = "fts", not(target_family = "wasm")))]
 use crate::function::FtsFunc;
 #[cfg(feature = "json")]
@@ -86,7 +86,7 @@ pub(crate) use arrays::{
     emit_array_decode, emit_custom_type_decode_columns, emit_custom_type_encode_columns,
 };
 pub(crate) use binary::expr_is_array;
-pub use binding::{bind_and_rewrite_expr, BindingBehavior};
+pub use binding::{bind_and_rewrite_expr, expr_reads_a_column, BindingBehavior};
 pub use columns::{emit_table_column, emit_table_column_for_dml};
 pub use condition::translate_condition_expr;
 pub(crate) use custom_types::{

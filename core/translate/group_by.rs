@@ -1300,9 +1300,13 @@ pub fn group_by_emit_row_phase<'a>(
     }
 
     t_ctx.resolver.enable_expr_to_reg_cache();
-    t_ctx
-        .resolver
-        .keep_columns_of_group(&group_by.subquery_columns);
+    let kept_values = group_by
+        .subquery_columns
+        .iter()
+        .cloned()
+        .chain(plan.aggregates_of_columns())
+        .collect::<Vec<_>>();
+    t_ctx.resolver.keep_values_of_group(&kept_values);
 
     // Disable constant optimization within the GROUP BY output subroutine.
     // Constants hoisted to the init section would cause the IfPos jump

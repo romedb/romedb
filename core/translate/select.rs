@@ -701,9 +701,26 @@ fn prepare_one_select_plan(
             // no enclosing query the move fails and the aggregate stays here.
             let tables = &plan.table_references;
             plan.aggregates.retain(|agg| {
-                !(aggregate_belongs_to_enclosing_query(agg, tables)
-                    && resolver.move_aggregate_to_enclosing_query(agg.clone()))
+                let enclosing = enclosing_tables_of_aggregate(agg, tables);
+                !resolver.move_aggregate_to_enclosing_query(agg.clone(), &enclosing)
             });
+
+            // The same for an aggregate of the enclosing query in this subquery's WHERE, such as
+            // `HAVING (SELECT count(*) FROM u WHERE x < max(t.a)) = 1`.
+            let mut aggregates_in_where = Vec::new();
+            for term in &plan.where_clause {
+                resolve_window_and_aggregate_functions(
+                    &term.expr,
+                    resolver,
+                    &mut aggregates_in_where,
+                    None,
+                    &mut [],
+                )?;
+            }
+            for agg in aggregates_in_where {
+                let enclosing = enclosing_tables_of_aggregate(&agg, &plan.table_references);
+                resolver.move_aggregate_to_enclosing_query(agg, &enclosing);
+            }
 
             // HAVING without GROUP BY requires aggregates in the SELECT
             if let Some(ref group_by) = plan.group_by {
@@ -841,10 +858,23 @@ fn prepare_one_select_plan(
             // this query. Collection starts before the subqueries are planned
             // and ends after; the collected aggregates become this query's,
             // making it an aggregate query.
-            resolver.begin_collecting_aggregates_from_subqueries();
+            resolver.begin_collecting_aggregates_from_subqueries(
+                plan.table_references
+                    .joined_tables()
+                    .iter()
+                    .map(|table| table.internal_id)
+                    .collect(),
+            );
             plan_subqueries_from_select_plan(program, &mut plan, resolver, connection)?;
             let aggregates_from_subqueries = resolver.take_aggregates_from_subqueries();
-            plan.aggregates.extend(aggregates_from_subqueries);
+            for agg in aggregates_from_subqueries {
+                let known = |own: &super::plan::Aggregate| {
+                    exprs_are_equivalent(&own.original_expr, &agg.original_expr)
+                };
+                if !plan.aggregates.iter().any(known) {
+                    plan.aggregates.push(agg);
+                }
+            }
 
             {
                 trace_stack!("validate_plan");
@@ -1816,39 +1846,31 @@ pub fn emit_simple_count(
     Ok(true)
 }
 
-/// True when this aggregate belongs to the immediate enclosing query rather
-/// than the subquery it is written in: every argument column is a reference to
-/// the enclosing query (scope depth 0), and none is this query's own column.
-/// SQLite binds an aggregate to the nearest query that supplies a referenced
-/// column; an argument column referencing a further ancestor (scope depth > 0)
-/// is not handled here, so the aggregate stays with this query.
-fn aggregate_belongs_to_enclosing_query(
+/// The tables of enclosing queries that this aggregate reads, when it reads no table of the query
+/// that it is written in. SQLite binds such an aggregate to the nearest query that supplies a
+/// referenced column.
+fn enclosing_tables_of_aggregate(
     agg: &super::plan::Aggregate,
     tables: &TableReferences,
-) -> bool {
-    let mut belongs = false;
-    let mut disqualified = false;
+) -> Vec<ast::TableInternalId> {
+    let mut enclosing = Vec::new();
+    let mut reads_own_table = false;
     for arg in agg.args.iter().chain(agg.filter_expr.iter()) {
         let _ = walk_expr(arg, &mut |e: &ast::Expr| -> Result<WalkControl> {
             if let ast::Expr::Column { table, .. } | ast::Expr::RowId { table, .. } = e {
-                if tables
-                    .joined_tables()
-                    .iter()
-                    .any(|t| t.internal_id == *table)
-                {
-                    disqualified = true;
-                } else if let Some(outer) = tables.find_outer_query_ref_by_internal_id(*table) {
-                    if outer.scope_depth == 0 {
-                        belongs = true;
-                    } else {
-                        disqualified = true;
-                    }
+                if tables.find_joined_table_by_internal_id(*table).is_some() {
+                    reads_own_table = true;
+                } else {
+                    enclosing.push(*table);
                 }
             }
             Ok(WalkControl::Continue)
         });
     }
-    belongs && !disqualified
+    if reads_own_table {
+        enclosing.clear();
+    }
+    enclosing
 }
 
 fn process_having_clause(

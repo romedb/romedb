@@ -145,8 +145,8 @@ pub struct Resolver<'a> {
     /// The `needs_custom_type_decode` flag is true for hash-join payload registers
     /// that contain raw encoded values and need DECODE applied when read.
     pub expr_to_reg_cache: Vec<CachedExprReg<'a>>,
-    /// Columns of a group that its output subqueries read, at any depth.
-    columns_of_group: Vec<CachedExprReg<'a>>,
+    /// Columns of a group and aggregate results that output subqueries read, at any depth.
+    values_of_group: Vec<CachedExprReg<'a>>,
     /// Maps register indices to column affinities for expression index evaluation.
     /// Populated temporarily during UPDATE new-image expression index key computation,
     /// where column references have been rewritten to Expr::Register and comparison
@@ -175,7 +175,7 @@ pub struct Resolver<'a> {
     /// later. Each query adds an empty list before planning its subqueries and
     /// removes it — folding the collected aggregates into its own aggregate
     /// list — afterwards.
-    enclosing_query_aggregates: RefCell<Vec<Vec<Aggregate>>>,
+    enclosing_query_aggregates: RefCell<Vec<(Vec<TableInternalId>, Vec<Aggregate>)>>,
     pub enable_custom_types: bool,
     /// Controls whether unresolved double-quoted identifiers fall back to string
     /// literals (SQLite's DQS misfeature) in DML statements.
@@ -302,7 +302,7 @@ impl<'a> Resolver<'a> {
             symbol_table,
             expr_to_reg_cache_enabled: false,
             expr_to_reg_cache: Vec::new(),
-            columns_of_group: Vec::new(),
+            values_of_group: Vec::new(),
             register_affinities: HashMap::default(),
             register_collations: HashMap::default(),
             subquery_affinities: RefCell::new(HashMap::default()),
@@ -346,9 +346,9 @@ impl<'a> Resolver<'a> {
             attached_databases: self.attached_databases,
             non_main_schema_cache: RefCell::new(HashMap::default()),
             symbol_table: self.symbol_table,
-            expr_to_reg_cache_enabled: !self.columns_of_group.is_empty(),
-            expr_to_reg_cache: self.columns_of_group.clone(),
-            columns_of_group: self.columns_of_group.clone(),
+            expr_to_reg_cache_enabled: !self.values_of_group.is_empty(),
+            expr_to_reg_cache: self.values_of_group.clone(),
+            values_of_group: self.values_of_group.clone(),
             register_affinities: HashMap::default(),
             register_collations: HashMap::default(),
             subquery_affinities: RefCell::new(self.subquery_affinities.borrow().clone()),
@@ -376,7 +376,7 @@ impl<'a> Resolver<'a> {
             symbol_table: self.symbol_table,
             expr_to_reg_cache_enabled: self.expr_to_reg_cache_enabled,
             expr_to_reg_cache: self.expr_to_reg_cache.clone(),
-            columns_of_group: self.columns_of_group.clone(),
+            values_of_group: self.values_of_group.clone(),
             register_affinities: self.register_affinities.clone(),
             register_collations: self.register_collations.clone(),
             subquery_affinities: RefCell::new(self.subquery_affinities.borrow().clone()),
@@ -545,21 +545,29 @@ impl<'a> Resolver<'a> {
         self.expr_to_reg_cache_enabled = true;
     }
 
-    pub(crate) fn keep_columns_of_group(&mut self, columns: &[ast::Expr]) {
+    pub(crate) fn keep_values_of_group(&mut self, values: &[ast::Expr]) {
         let cached = self
             .expr_to_reg_cache
             .iter()
-            .filter(|entry| columns.contains(&entry.expr));
-        self.columns_of_group.extend(cached.cloned());
+            .filter(|entry| values.contains(&entry.expr));
+        self.values_of_group.extend(cached.cloned());
     }
 
     /// Start collecting aggregates that this query's subqueries find to belong
     /// to this query, before planning those subqueries.
     /// [`Self::take_aggregates_from_subqueries`] retrieves them afterwards.
-    pub(crate) fn begin_collecting_aggregates_from_subqueries(&self) {
+    pub(crate) fn begin_collecting_aggregates_from_subqueries(&self, tables: Vec<TableInternalId>) {
         self.enclosing_query_aggregates
             .borrow_mut()
-            .push(Vec::new());
+            .push((tables, Vec::new()));
+    }
+
+    /// How many aggregates the subqueries planned so far moved up to this query.
+    pub(crate) fn count_aggregates_from_subqueries(&self) -> usize {
+        self.enclosing_query_aggregates
+            .borrow()
+            .last()
+            .map_or(0, |(_, collected)| collected.len())
     }
 
     /// Stop collecting and return the aggregates this query's subqueries moved
@@ -568,15 +576,25 @@ impl<'a> Resolver<'a> {
         self.enclosing_query_aggregates
             .borrow_mut()
             .pop()
+            .map(|(_, collected)| collected)
             .unwrap_or_default()
     }
 
-    /// Move an aggregate up to the innermost enclosing query that is
-    /// collecting. Returns false when there is none — the aggregate then stays
-    /// with the query that resolved it.
-    pub(crate) fn move_aggregate_to_enclosing_query(&self, agg: Aggregate) -> bool {
-        match self.enclosing_query_aggregates.borrow_mut().last_mut() {
-            Some(collected) => {
+    /// Move an aggregate that reads columns of `tables` up to the nearest enclosing query with
+    /// one of them. Returns false when there is none: the aggregate then stays with the query
+    /// that resolved it.
+    pub(crate) fn move_aggregate_to_enclosing_query(
+        &self,
+        agg: Aggregate,
+        tables: &[TableInternalId],
+    ) -> bool {
+        let mut collecting = self.enclosing_query_aggregates.borrow_mut();
+        let owner = collecting
+            .iter_mut()
+            .rev()
+            .find(|(own_tables, _)| own_tables.iter().any(|table| tables.contains(table)));
+        match owner {
+            Some((_, collected)) => {
                 collected.push(agg);
                 true
             }

@@ -1,0 +1,314 @@
+@database :memory:
+
+setup tables {
+    CREATE TABLE t(a INTEGER, b INTEGER);
+    CREATE TABLE u(x INTEGER, m INTEGER);
+    CREATE TABLE v(x INTEGER);
+    INSERT INTO t VALUES (1,1),(3,1),(2,2),(5,3);
+    INSERT INTO u VALUES (3,30),(2,20),(9,90);
+    INSERT INTO v VALUES (3),(2),(5);
+}
+
+@setup tables
+test select-names-having-exists {
+    SELECT count(*), max(a) AS big FROM t HAVING EXISTS (SELECT 1 FROM v WHERE x = big);
+}
+expect {
+    4|5
+}
+
+@setup tables
+test select-names-having-exists-no-match {
+    SELECT count(*), min(a) AS small FROM t HAVING EXISTS (SELECT 1 FROM v WHERE x = small);
+}
+expect {
+}
+
+@setup tables
+test select-names-having-grouped {
+    SELECT b, max(a) AS big FROM t GROUP BY b HAVING EXISTS (SELECT 1 FROM u WHERE x = big) ORDER BY b;
+}
+expect {
+    1|3
+    2|2
+}
+
+@setup tables
+test select-names-having-scalar {
+    SELECT b, sum(a) AS total FROM t GROUP BY b HAVING (SELECT count(*) FROM v WHERE x <= total) >= 2 ORDER BY b;
+}
+expect {
+    1|4
+    3|5
+}
+
+@setup tables
+test select-names-having-in {
+    SELECT b, max(a) AS big FROM t GROUP BY b HAVING 1 IN (SELECT x = big FROM v) ORDER BY b;
+}
+expect {
+    1|3
+    2|2
+    3|5
+}
+
+@setup tables
+test select-names-having-expression {
+    SELECT b, max(a) + 1 AS next FROM t GROUP BY b HAVING NOT EXISTS (SELECT 1 FROM v WHERE x + 1 = next) ORDER BY b;
+}
+expect {
+}
+
+@setup tables
+test select-names-having-group-key {
+    SELECT b + 1 AS k, count(*) FROM t GROUP BY b HAVING EXISTS (SELECT 1 FROM v WHERE x = k) ORDER BY 1;
+}
+expect {
+    2|2
+    3|1
+}
+
+@setup tables
+test select-names-having-inner-column-wins {
+    SELECT b, max(a) AS m FROM t GROUP BY b HAVING EXISTS (SELECT 1 FROM u WHERE x = m) ORDER BY b;
+}
+expect {
+}
+
+@setup tables
+test select-names-having-outer-column-wins {
+    SELECT b, max(a) AS a FROM t GROUP BY b HAVING EXISTS (SELECT 1 FROM v WHERE x = b) ORDER BY b;
+}
+expect {
+    2|2
+    3|5
+}
+
+@setup tables
+test select-names-having-two-levels {
+    SELECT b, max(a) AS big FROM t GROUP BY b HAVING EXISTS (SELECT 1 FROM v WHERE x = big AND EXISTS (SELECT 1 FROM u WHERE u.x = big)) ORDER BY b;
+}
+expect {
+    1|3
+    2|2
+}
+
+@setup tables
+test select-names-having-inner-aggregate {
+    SELECT b, max(a) AS big FROM t GROUP BY b HAVING (SELECT max(x) FROM v WHERE x < big) IS NOT NULL ORDER BY b;
+}
+expect {
+    1|3
+    3|5
+}
+
+@setup tables
+test select-names-having-union {
+    SELECT b, max(a) AS big FROM t GROUP BY b HAVING EXISTS (SELECT 1 FROM v WHERE x = big UNION SELECT 1 FROM u WHERE x = big) ORDER BY b;
+}
+expect {
+    1|3
+    2|2
+    3|5
+}
+
+@setup tables
+test select-names-order-by {
+    SELECT b, max(a) AS big FROM t GROUP BY b ORDER BY (SELECT count(*) FROM u WHERE x > big), b;
+}
+expect {
+    1|3
+    3|5
+    2|2
+}
+
+@setup tables
+test select-names-order-by-rows {
+    SELECT a * 2 AS twice FROM t ORDER BY (SELECT count(*) FROM u WHERE x * 2 > twice), a;
+}
+expect {
+    6
+    10
+    4
+    2
+}
+
+@setup tables
+test select-names-order-by-rowid {
+    SELECT rowid AS r FROM t ORDER BY (SELECT count(*) FROM v WHERE x > r) DESC, r DESC;
+}
+expect {
+    1
+    2
+    4
+    3
+}
+
+@setup tables
+test select-names-having-empty-table-with-column {
+    SELECT count(*), max(a) AS big FROM t WHERE a > 100 HAVING NOT EXISTS (SELECT 1 FROM v WHERE x = big);
+}
+expect {
+    0|
+}
+
+@setup tables
+test select-names-own-count-of-the-subquery {
+    SELECT b, count(a) AS n FROM t GROUP BY b HAVING (SELECT count(*) FROM v WHERE x > n) = 2 ORDER BY b;
+}
+expect {
+    1|2
+}
+
+@setup tables
+test select-names-three-levels {
+    SELECT b, max(a) AS big FROM t GROUP BY b
+    HAVING EXISTS (SELECT 1 FROM v WHERE EXISTS (SELECT 1 FROM u WHERE EXISTS (SELECT 1 FROM v AS w WHERE w.x = big AND u.x = big)))
+    ORDER BY b;
+}
+expect {
+    1|3
+    2|2
+}
+
+@setup tables
+test outer-aggregate-in-subquery-where-having {
+    SELECT count(*) FROM t HAVING (SELECT count(*) FROM u WHERE x < max(t.a)) = 2;
+}
+expect {
+    4
+}
+
+@setup tables
+test outer-aggregate-in-subquery-where-having-grouped {
+    SELECT b FROM t GROUP BY b HAVING (SELECT count(*) FROM v WHERE x <= max(t.a)) = 2 ORDER BY b;
+}
+expect {
+    1
+}
+
+@setup tables
+test outer-aggregate-in-subquery-where-select-list {
+    SELECT b, (SELECT count(*) FROM v WHERE x < max(t.a)) FROM t GROUP BY b ORDER BY b;
+}
+expect {
+    1|1
+    2|0
+    3|2
+}
+
+@setup tables
+test outer-aggregate-in-subquery-where-select-list-one-row {
+    SELECT (SELECT count(*) FROM v WHERE x < max(t.a)) FROM t;
+}
+expect {
+    2
+}
+
+@setup tables
+test outer-aggregate-in-subquery-where-two-aggregates {
+    SELECT b, (SELECT count(*) FROM v WHERE x BETWEEN min(t.a) AND sum(t.a)) FROM t GROUP BY b ORDER BY b;
+}
+expect {
+    1|2
+    2|1
+    3|1
+}
+
+@setup tables
+test outer-aggregate-in-subquery-where-no-rows {
+    SELECT (SELECT count(*) FROM v WHERE x < max(t.a) OR max(t.a) IS NULL) FROM t WHERE a > 100;
+}
+expect {
+    3
+}
+
+@setup tables
+test outer-aggregate-refused-in-where {
+    SELECT a FROM t WHERE (SELECT count(*) FROM v WHERE x > max(t.a)) > 0;
+}
+expect error {
+    aggregate function
+}
+
+@setup tables
+test outer-aggregate-refused-in-where-list {
+    SELECT a FROM t WHERE (SELECT max(t.a)) > 0;
+}
+expect error {
+    aggregate function
+}
+
+@setup tables
+test outer-aggregate-refused-in-group-by {
+    SELECT count(*) FROM t GROUP BY (SELECT count(*) FROM v WHERE x > max(t.a));
+}
+expect error {
+    aggregate function
+}
+
+@setup tables
+test column-of-the-row-with-the-max {
+    SELECT max(a) AS big, b FROM t HAVING EXISTS (SELECT 1 FROM v WHERE x = big);
+}
+expect {
+    5|3
+}
+
+@setup tables
+test column-of-the-row-with-the-min {
+    SELECT min(a) AS small, b FROM t WHERE a > 1 HAVING NOT EXISTS (SELECT 1 FROM v WHERE x > small + b);
+}
+expect {
+}
+
+@setup tables
+test column-of-the-row-with-the-select-list {
+    SELECT max(a), b, (SELECT count(*) FROM v WHERE x < max(t.a)) FROM t;
+}
+expect {
+    5|3|2
+}
+
+@setup tables
+test aggregate-of-both-tables-each-row {
+    SELECT a, (SELECT sum(x + t.a) FROM v) FROM t ORDER BY a;
+}
+expect {
+    1|13
+    2|16
+    3|19
+    5|25
+}
+
+@setup tables
+test aggregate-of-both-tables-grouped {
+    SELECT b, (SELECT sum(x + t.b) FROM v) FROM t GROUP BY b ORDER BY b;
+}
+expect {
+    1|13
+    2|16
+    3|19
+}
+
+@setup tables
+test aggregate-of-both-tables-deeper {
+    SELECT a, (SELECT count(*) FROM v WHERE x < (SELECT max(u.x + t.a) FROM u)) FROM t ORDER BY a;
+}
+expect {
+    1|3
+    2|3
+    3|3
+    5|3
+}
+
+@setup tables
+test aggregate-of-both-tables-middle-query {
+    SELECT a, (SELECT (SELECT max(v.x + t.a) FROM u LIMIT 1) FROM v) FROM t ORDER BY a;
+}
+expect {
+    1|6
+    2|7
+    3|8
+    5|10
+}

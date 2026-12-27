@@ -22,7 +22,7 @@ use crate::{
     translate::{
         emitter::{emit_check_constraints, gencol::compute_virtual_columns, Resolver},
         expr::{translate_expr, walk_expr, walk_expr_mut, WalkControl},
-        plan::{ColumnMask, ColumnUsedMask, OuterQueryReference, TableReferences},
+        plan::{ColumnMask, ColumnUsedMask, OuterQueryReference, SelectNames, TableReferences},
         trigger::create_trigger_to_sql,
     },
     util::{
@@ -1002,6 +1002,7 @@ pub fn translate_alter_table(
                             cte_definition_only: false,
                             rowid_referenced: false,
                             scope_depth: 0,
+                            select_names: SelectNames::default(),
                         }],
                     );
                     let where_copy = index
