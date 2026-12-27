@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "target": "x86_64-unknown-linux-gnu",
-  "inventorySha256": "49360c95e5c91ce1d3214f95a370575344778a541cec4e46b0d46b9f7fcefc3a",
+  "inventorySha256": "b6edee967584c097f979c6c6bbd0401fed9481c789fa422b3790f01b421f7df9",
   "scope": "Checksummed crate archive notice candidates; not complete notices or linked-binary evidence",
   "packages": [
     {
@@ -2913,22 +2913,22 @@
     },
     {
       "name": "romedb-c",
-      "version": "0.2.46",
+      "version": "0.2.47",
       "status": "workspace_source_requires_separate_review"
     },
     {
       "name": "romedb-protocol",
-      "version": "0.2.46",
+      "version": "0.2.47",
       "status": "workspace_source_requires_separate_review"
     },
     {
       "name": "romedb",
-      "version": "0.2.46",
+      "version": "0.2.47",
       "status": "workspace_source_requires_separate_review"
     },
     {
       "name": "romeql-parser",
-      "version": "0.2.46",
+      "version": "0.2.47",
       "status": "workspace_source_requires_separate_review"
     },
     {
