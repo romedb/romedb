@@ -20,6 +20,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      version: ${{ steps.packages.outputs.version }}
     steps:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -30,6 +32,7 @@ jobs:
       # Publish the release's own package assets, so npm and the GitHub release
       # carry the same qualified files. The release flow builds and checks them.
       - name: Download and check the release's packages
+        id: packages
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
@@ -43,7 +46,7 @@ jobs:
             exit 1
           fi
           version="${BASH_REMATCH[1]}"
-          for package in client node; do
+          for package in client node-darwin-arm64 node-linux-arm64 node-win32-x64 node; do
             asset="romedb-$package-$version.tgz"
             # Assets can finish uploading after the release is published.
             for attempt in $(seq 1 30); do
@@ -60,8 +63,11 @@ jobs:
             PACKAGE="$package" VERSION="$version" node -e '
               const pkg = require("./package/package.json");
               const problems = [];
-              if (pkg.name !== `@romedb/${process.env.PACKAGE}`) problems.push(`name is ${pkg.name}`);
-              if (pkg.version !== process.env.VERSION) problems.push(`version is ${pkg.version}`);
+              const [, name, system] = process.env.PACKAGE.match(/^(client|node)(?:-(.+))?$/);
+              const version = system ? `${process.env.VERSION}-${system}` : process.env.VERSION;
+              if (pkg.name !== `@romedb/${name}`) problems.push(`name is ${pkg.name}`);
+              if (pkg.version !== version) problems.push(`version is ${pkg.version}`);
+              if (system && `${pkg.os}-${pkg.cpu}` !== system) problems.push(`system is ${pkg.os}-${pkg.cpu}`);
               if (pkg.private) problems.push("package is private");
               if (pkg.repository?.url !== "git+https://github.com/romedb/romedb.git") problems.push("repository does not name romedb/romedb");
               const client = process.env.PACKAGE === "node" ? process.env.VERSION : undefined;
@@ -69,16 +75,66 @@ jobs:
               if (problems.length) { console.error(`::error::${problems.join("; ")}`); process.exit(1); }'
           done
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       # No npm token: npm accepts this workflow's identity (OIDC) and adds provenance.
       # A version that is already on npm is skipped, so a failed run can be re-run.
-      # @romedb/node depends on this exact @romedb/client, so the client goes first.
+      # @romedb/node depends on this exact @romedb/client and on the builds for other
+      # systems, so it goes last. Each build is a version of @romedb/node with its own
+      # tag, so `latest` always names the package that people install.
       - name: Publish
         run: |
           set -euo pipefail
-          for package in client node; do
-            if [ "$(npm view "@romedb/$package@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
-              echo "@romedb/$package@$VERSION is already on npm"
+          for package in client node-darwin-arm64 node-linux-arm64 node-win32-x64 node; do
+            name="${package%%-*}"
+            tag=latest
+            version="$VERSION"
+            if [ "$package" != "$name" ]; then
+              tag="${package#*-}"
+              version="$VERSION-$tag"
+            fi
+            if [ "$(npm view "@romedb/$name@$version" version 2>/dev/null)" = "$version" ]; then
+              echo "@romedb/$name@$version is already on npm"
               continue
             fi
-            npm publish "./romedb-$package-$VERSION.tgz" --access public
+            npm publish "./romedb-$package-$VERSION.tgz" --access public --tag "$tag"
           done
+  installed:
+    name: Install from npm on ${{ matrix.runner }}
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, ubuntu-22.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions: {}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.19.0
+      - name: Install and run
+        env:
+          VERSION: ${{ needs.publish.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir app && cd app && npm init --yes > /dev/null
+          # The registry can take some minutes to show a new version, and npm skips an
+          # optional build that it cannot find, so start again without node_modules.
+          cat > check.cjs <<'CHECK'
+          const { Database, Record } = require('@romedb/node');
+          const database = new Database('app.romedb');
+          database.execute('INSERT INTO posts DOCUMENT $doc', { $doc: { id: new Record('posts', 'p1'), title: 'Hello' } });
+          const version = database.execute('SELECT romedb_version(), (SELECT title FROM posts)').rows[0];
+          database.close();
+          if (version[0] !== process.env.VERSION || version[1] !== 'Hello') throw new Error(String(version));
+          console.log(process.platform, process.arch, version.join(' '));
+          CHECK
+          for attempt in $(seq 1 30); do
+            rm -rf node_modules package-lock.json app.romedb*
+            if npm install --prefer-online --no-audit --no-fund "@romedb/node@$VERSION" && node check.cjs; then exit 0; fi
+            sleep 20
+          done
+          exit 1

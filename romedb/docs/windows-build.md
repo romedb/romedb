@@ -1,9 +1,8 @@
 # Building RomeDB for Windows x64
 
-RomeDB is released for Linux x64 only. The source also builds for Windows x64, and
-its tests pass there, but no Windows package is released and Windows is not a
-qualified target of the [deployment contract](deployment.md). This page records
-what works, how the build was made, and what is missing before a Windows release.
+From 0.2.47, each release has the Node addon and `romedb.exe` for Windows x64. This page
+records what works, what differs from Linux and how to make the build. The
+[deployment contract](deployment.md) says what a release checks on each system.
 
 ## What works
 
@@ -43,8 +42,7 @@ RomeDB crates.
 
 ## What is missing
 
-- **A Windows release.** The release scripts build, check and name `linux-x64` only.
-  There is no Windows npm package, wheel or C archive, and no Windows CI.
+- **A wheel and a C archive.** Releases have the Node addon and the command only.
 - **A build with Microsoft's tools.** Only the LLVM MinGW build is checked. The Node
   addon of that build takes the N-API functions from `node.exe` by name; Electron and
   other hosts with another program name are not checked.
@@ -57,7 +55,10 @@ RomeDB crates.
 - **Tests marked Unix-only**: those that need a symbolic link without a privilege,
   Unix file modes, `SIGKILL`, or the Unix I/O layer of the engine.
 
-## How the build was made
+## How the build is made
+
+The workflow `.github/workflows/romedb-platforms.yml` does these steps with
+`romedb/scripts/set-up-windows-build.sh`.
 
 No Microsoft tool is needed. On Linux x64:
 

@@ -1,4 +1,8 @@
 # A release of @romedb/node is built and tested before its @romedb/client exists on
-# npm, so this folder uses the client in the same checkout.
+# npm, so this folder uses the client in the same checkout. It also leaves out the
+# builds for other systems, which are not on npm yet either.
 overrides:
   '@romedb/client': link:../client
+  '@romedb/node-darwin-arm64': '-'
+  '@romedb/node-linux-arm64': '-'
+  '@romedb/node-win32-x64': '-'

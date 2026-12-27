@@ -23,6 +23,8 @@ assert node["version"] == version
 client = json.loads((ROOT / "romedb/bindings/client/package.json").read_text())
 assert client["version"] == version
 assert node["dependencies"]["@romedb/client"] == version
+assert node["optionalDependencies"] == {
+    f"@romedb/node-{system}": f"npm:@romedb/node@{version}-{system}" for system in ["darwin-arm64", "linux-arm64", "win32-x64"]}
 npm = json.loads((ROOT / "romedb/bindings/node/package-lock.json").read_text())
 assert npm["version"] == npm["packages"][""]["version"] == version
 python = tomllib.loads((ROOT / "romedb/bindings/python/pyproject.toml").read_text())
