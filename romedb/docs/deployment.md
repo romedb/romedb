@@ -15,9 +15,9 @@ runtime required by the selected client. The 2.0.0 binaries require at most
 glibc 2.38 (CLI), glibc 2.35 (Node/shared library) and GLIBCXX_3.4.29; these symbol
 versions are compatibility floors, not evidence for other distributions.
 From 0.2.47 there are also builds of the Node addon and the `romedb` command for macOS on
-Apple silicon, Windows x64 and Linux ARM64 (glibc 2.35 or later). GitHub's machines build
-them and run the Node test suites on each system before a release. The workload, crash and
-upgrade tests of a release run on Linux x64 only, so use Linux x64 for a production server
+Apple silicon, Windows x64 and Linux ARM64 (glibc 2.35 or later). The Node test suites run
+on each system before a release. The workload, crash and upgrade tests of a release run on
+Linux x64 only, so use Linux x64 for a production server
 where you can. `romedb serve --daemon` needs systemd, so it works on Linux only. Alpine/musl
 and Macs with an Intel processor have no build. The Python wheel and the C library are for
 Linux x64. See [Building RomeDB for Windows x64](windows-build.md) for the differences there.
