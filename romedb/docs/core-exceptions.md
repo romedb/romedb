@@ -18,6 +18,19 @@ search then returned every row. `TableReferences::row_is_always_present` in
 Keep this exception until upstream checks the join in `is_nonnull`. The regressions are in
 `sqlite/conformance/sqlite-sqltests/subquery/missing-outer-row.sqltest`.
 
+## A materialized query waits for the tables that it reads (2026-12-27)
+
+`WITH ... AS MATERIALIZED` queries are filled before the loops of the query that uses them. The
+engine did this for every such query inside a `FROM` query, also when it read a column of a table
+whose loop had not started. The program then had no cursor for that table, and the engine ended
+with `No index cursor found for table`. `pre_materialize_multi_ref_ctes_in_tables` in
+`core/translate/subquery.rs` now leaves such a query for its own place inside the loop, where
+`emit_from_clause_subqueries` fills it. `plan_reads_outer_tables` in `core/translate/plan.rs`
+finds them.
+
+Keep this exception until upstream does the same. The regressions are in
+`sqlite/conformance/sqlite-sqltests/subquery/materialized-with-outer-table.sqltest`.
+
 ## Columns beside one min() or max() come from its row (2026-12-27)
 
 SQLite documents that a column outside aggregates takes its value from the row with the smallest

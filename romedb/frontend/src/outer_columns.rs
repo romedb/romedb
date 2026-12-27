@@ -138,6 +138,66 @@ impl Rewrite {
     }
 }
 
+/// Replaces the columns of a table that the query does not have itself.
+pub(crate) fn replace_columns_with_null(select: &mut Select, table: &str) -> Result<bool> {
+    let mut replaced = false;
+    if let Some(with) = &mut select.with {
+        for cte in &mut with.ctes {
+            replaced |= replace_columns_with_null(&mut cte.select, table)?;
+        }
+    }
+    let mut is_own_table = false;
+    let parts = std::iter::once(&mut select.body.select).chain(
+        select
+            .body
+            .compounds
+            .iter_mut()
+            .map(|part| &mut part.select),
+    );
+    for part in parts {
+        if let OneSelect::Select {
+            from: Some(from), ..
+        } = part
+        {
+            is_own_table |= tables_of(from).iter().any(|name| name == table);
+            replaced |= replace_columns_in_from(from, table)?;
+        }
+    }
+    if is_own_table {
+        return Ok(replaced);
+    }
+    expressions_of(select, &mut |expr| {
+        turso_core::walk_expr_mut(expr, &mut |expr| {
+            if matches!(expr, Expr::Qualified(name, _) | Expr::DoublyQualified(_, name, _)
+                if name.as_str().eq_ignore_ascii_case(table))
+            {
+                *expr = Expr::Literal(Literal::Null);
+                replaced = true;
+            }
+            Ok(WalkControl::Continue)
+        })?;
+        nested_queries(expr, &mut |inner| {
+            replaced |= replace_columns_with_null(inner, table)?;
+            Ok(())
+        })
+    })?;
+    Ok(replaced)
+}
+
+fn replace_columns_in_from(from: &mut FromClause, table: &str) -> Result<bool> {
+    let mut replaced = false;
+    for source in
+        std::iter::once(&mut from.select).chain(from.joins.iter_mut().map(|join| &mut join.table))
+    {
+        replaced |= match source.as_mut() {
+            SelectTable::Select(select, _) => replace_columns_with_null(select, table)?,
+            SelectTable::Sub(from, _) => replace_columns_in_from(from, table)?,
+            SelectTable::TableCall(..) | SelectTable::Table(..) => false,
+        };
+    }
+    Ok(replaced)
+}
+
 fn tables_of(from: &FromClause) -> Vec<String> {
     let mut names = Vec::new();
     for table in std::iter::once(&from.select).chain(from.joins.iter().map(|join| &join.table)) {

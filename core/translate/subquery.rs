@@ -30,10 +30,10 @@ use crate::{
         expr::{get_expr_affinity, unwrap_parens, walk_expr, walk_expr_mut, WalkControl},
         optimizer::optimize_select_plan,
         plan::{
-            plan_has_outer_scope_dependency, plan_is_correlated, ColumnUsedMask, EvalAt,
-            JoinOrderMember, JoinedTable, NonFromClauseSubquery, OuterQueryReference, Plan,
-            SubqueryEvalPhase, SubqueryOrigin, SubqueryPosition, SubqueryState, TableReferences,
-            WhereTerm,
+            plan_has_outer_scope_dependency, plan_is_correlated, plan_reads_outer_tables,
+            ColumnUsedMask, EvalAt, JoinOrderMember, JoinedTable, NonFromClauseSubquery,
+            OuterQueryReference, Plan, SubqueryEvalPhase, SubqueryOrigin, SubqueryPosition,
+            SubqueryState, TableReferences, WhereTerm,
         },
         select::prepare_select_plan,
     },
@@ -1253,22 +1253,48 @@ fn pre_materialize_multi_ref_ctes(
     program: &mut ProgramBuilder,
     plan: &mut Plan,
     t_ctx: &mut TranslateCtx,
+    unopened_tables: &mut Vec<TableInternalId>,
 ) -> Result<()> {
     match plan {
         Plan::Select(select_plan) => {
-            pre_materialize_multi_ref_ctes_in_select_plan(program, select_plan, t_ctx)?;
+            pre_materialize_multi_ref_ctes_in_select_plan(
+                program,
+                select_plan,
+                t_ctx,
+                unopened_tables,
+            )?;
         }
         Plan::CompoundSelect {
             left, right_most, ..
         } => {
             for (select_plan, _) in left.iter_mut() {
-                pre_materialize_multi_ref_ctes_in_select_plan(program, select_plan, t_ctx)?;
+                pre_materialize_multi_ref_ctes_in_select_plan(
+                    program,
+                    select_plan,
+                    t_ctx,
+                    unopened_tables,
+                )?;
             }
-            pre_materialize_multi_ref_ctes_in_select_plan(program, right_most, t_ctx)?;
+            pre_materialize_multi_ref_ctes_in_select_plan(
+                program,
+                right_most,
+                t_ctx,
+                unopened_tables,
+            )?;
         }
         Plan::RecursiveCte(recursive_cte) => {
-            pre_materialize_multi_ref_ctes(program, &mut recursive_cte.initial_query, t_ctx)?;
-            pre_materialize_multi_ref_ctes(program, &mut recursive_cte.recursive_query, t_ctx)?;
+            pre_materialize_multi_ref_ctes(
+                program,
+                &mut recursive_cte.initial_query,
+                t_ctx,
+                unopened_tables,
+            )?;
+            pre_materialize_multi_ref_ctes(
+                program,
+                &mut recursive_cte.recursive_query,
+                t_ctx,
+                unopened_tables,
+            )?;
         }
         Plan::Delete(_) | Plan::Update(_) => {}
     }
@@ -1279,19 +1305,36 @@ fn pre_materialize_multi_ref_ctes_in_select_plan(
     program: &mut ProgramBuilder,
     plan: &mut SelectPlan,
     t_ctx: &mut TranslateCtx,
+    unopened_tables: &mut Vec<TableInternalId>,
 ) -> Result<()> {
-    pre_materialize_multi_ref_ctes_in_tables(program, &mut plan.table_references, t_ctx)?;
+    pre_materialize_multi_ref_ctes_in_tables(
+        program,
+        &mut plan.table_references,
+        t_ctx,
+        unopened_tables,
+    )?;
+    let enclosing_tables = unopened_tables.len();
+    unopened_tables.extend(
+        plan.table_references
+            .joined_tables()
+            .iter()
+            .map(|table| table.internal_id),
+    );
     pre_materialize_multi_ref_ctes_in_non_from_subqueries(
         program,
         &mut plan.non_from_clause_subqueries,
         t_ctx,
-    )
+        unopened_tables,
+    )?;
+    unopened_tables.truncate(enclosing_tables);
+    Ok(())
 }
 
 fn pre_materialize_multi_ref_ctes_in_non_from_subqueries(
     program: &mut ProgramBuilder,
     subqueries: &mut [NonFromClauseSubquery],
     t_ctx: &mut TranslateCtx,
+    unopened_tables: &mut Vec<TableInternalId>,
 ) -> Result<()> {
     for subquery in subqueries.iter_mut() {
         let SubqueryState::Unevaluated {
@@ -1300,7 +1343,7 @@ fn pre_materialize_multi_ref_ctes_in_non_from_subqueries(
         else {
             continue;
         };
-        pre_materialize_multi_ref_ctes(program, subquery_plan.as_mut(), t_ctx)?;
+        pre_materialize_multi_ref_ctes(program, subquery_plan.as_mut(), t_ctx, unopened_tables)?;
     }
     Ok(())
 }
@@ -1309,19 +1352,27 @@ fn pre_materialize_multi_ref_ctes_in_tables(
     program: &mut ProgramBuilder,
     tables: &mut TableReferences,
     t_ctx: &mut TranslateCtx,
+    unopened_tables: &mut Vec<TableInternalId>,
 ) -> Result<()> {
     for table_reference in tables.joined_tables_mut().iter_mut() {
         if let Table::FromClauseSubquery(from_clause_subquery) = &mut table_reference.table {
             let from_clause_subquery = Arc::make_mut(from_clause_subquery);
             // First, recursively process nested plans
-            pre_materialize_multi_ref_ctes(program, from_clause_subquery.plan.as_mut(), t_ctx)?;
+            pre_materialize_multi_ref_ctes(
+                program,
+                from_clause_subquery.plan.as_mut(),
+                t_ctx,
+                unopened_tables,
+            )?;
 
             // Then check if THIS CTE should be materialized
             if let Some(cte_id) = from_clause_subquery.cte_id() {
                 if program.get_materialized_cte(cte_id).is_some() {
                     continue;
                 }
-                if from_clause_subquery.requires_table_materialization() {
+                if from_clause_subquery.requires_table_materialization()
+                    && !plan_reads_outer_tables(&from_clause_subquery.plan, unopened_tables)
+                {
                     tracing::trace!(
                         cte_id,
                         identifier = %table_reference.identifier,
@@ -1442,7 +1493,7 @@ pub fn emit_from_clause_subqueries(
     // FIRST PASS: Pre-materialize all recursively reachable multi-ref / hinted CTEs
     // before any coroutine bodies are emitted. Otherwise a coroutine could try to
     // OpenDup a CTE whose backing table has not been created yet.
-    pre_materialize_multi_ref_ctes_in_tables(program, tables, t_ctx)?;
+    pre_materialize_multi_ref_ctes_in_tables(program, tables, t_ctx, &mut Vec::new())?;
 
     let mut visit_order: Vec<usize> = join_order
         .iter()

@@ -250,7 +250,12 @@ estimate passes the limit stops with an interrupt before COMMIT, like the mutati
 Keep it until upstream can limit the log size of a transaction before its commit; the
 register has the regressions.
 
-Newest patches (2026-12-27, second set): **columns of a missing row can be NULL in an index search**
+Newest patch (2026-12-27, third set): **a materialized query waits for the tables that it reads**
+(`plan_reads_outer_tables` in `core/translate/plan.rs`, used by
+`pre_materialize_multi_ref_ctes_in_tables` in `core/translate/subquery.rs`). The register has the
+reason and the regressions.
+
+Newer patches (2026-12-27, second set): **columns of a missing row can be NULL in an index search**
 (`row_is_always_present` in `core/translate/plan.rs`) and **subqueries beside an aggregate run once,
 after the last row** (`assign_select_subquery_eval_phases` in `core/translate/subquery.rs`). The
 register has the reasons and the regressions.
