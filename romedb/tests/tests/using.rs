@@ -2389,7 +2389,7 @@ fn deeper_native_queries_inherit_cte_metadata_scope() {
 }
 
 #[test]
-fn deeper_cte_shadowing_matches_pinned_scope_and_collation() {
+fn a_subquery_reads_the_nearest_with_query_and_its_collation() {
     let db = Database::open(":memory:").unwrap();
     let c = db.connect().unwrap();
     let query = |sql: &str| {
@@ -2413,7 +2413,7 @@ fn deeper_cte_shadowing_matches_pinned_scope_and_collation() {
             .rows,
         vec![vec![Value::String("A".into())]]
     );
-    assert_eq!(query("WITH q(v) AS(SELECT 'z') SELECT * FROM(WITH q(v) AS(SELECT 'A') SELECT (SELECT v FROM q))").rows, vec![vec![Value::String("z".into())]]);
+    assert_eq!(query("WITH q(v) AS(SELECT 'z') SELECT * FROM(WITH q(v) AS(SELECT 'A') SELECT (SELECT v FROM q))").rows, vec![vec![Value::String("A".into())]]);
     for (outer, inner) in [
         ("SELECT 'z'", "SELECT 'A' COLLATE NOCASE"),
         ("SELECT 'A' COLLATE NOCASE", "SELECT 'z'"),
