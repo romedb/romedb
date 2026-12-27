@@ -2,22 +2,19 @@
 
 Released for Linux x64 on 2026-12-26. [Download the release](https://github.com/romedb/romedb/releases/tag/romedb-v0.2.42).
 
-RomeDB 0.2.42 groups rows about twice as fast, and vector search and small inserts take about half the time. The storage format and the catalog version are the same as in 0.2.41.
+RomeDB 0.2.42 groups rows in about half to three quarters of the time, and vector search takes about a quarter less. The storage format and the catalog version are the same as in 0.2.41.
 
-- **Faster queries and writes.** The times are medians from our benchmark, before and after the change, on one computer:
+- **Faster queries.** The times are medians of the [benchmark on our website](https://romedb.com/compare/surrealdb#benchmark), with the database on a disk:
 
-  | Test | Before | After |
+  | Test | 0.2.41 | 0.2.42 |
   | --- | --- | --- |
-  | Group documents | 343 ms | 201 ms |
-  | Group rows | 66 ms | 31 ms |
-  | Vector search | 9.3 ms | 5.4 ms |
-  | Insert one article | 7.2 ms | 3.8 ms |
-  | Inserts from 16 clients | 654 per second | 925 per second |
-  | Insert edges, each | 452 µs | 361 µs |
-  | Join 100,000 rows without an index | 347 ms | 206 ms |
+  | Group documents | 276 ms | 201 ms |
+  | Group rows | 47 ms | 25 ms |
+  | Vector search | 6.0 ms | 4.6 ms |
 
-  Single reads and text search take the same time as before.
+  A join of 100,000 rows without an index went from 347 to 206 ms, measured with the database in memory. Single reads, text search and index builds take about the same time as before.
 
+- **Inserts use less processor time, but do not finish sooner on a disk.** With the database in memory, an insert of one article went from 7.2 to 3.8 ms. On a disk, the wait until the data is stored is the largest part, and an insert takes about 9 ms with both versions. Earlier text of these notes gave the times in memory without saying so.
 - **`GROUP BY` keeps one row per group.** It sorted every row first. This applies to `count`, `sum`, `total`, `avg`, `min` and `max`.
 - **Joins without an index stay in memory.** They wrote temporary files as soon as they needed more than 32 KB. The limit is now 64 MB for each join.
 
