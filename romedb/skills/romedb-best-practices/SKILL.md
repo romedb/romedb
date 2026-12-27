@@ -8,7 +8,7 @@ user-invocable: false
 
 RomeDB is a database for documents, SQL tables, graphs and search. Its language, RomeQL, is SQLite's SQL plus documents. Most SQL knowledge applies. The rules below are where it does not.
 
-Tested with RomeDB 0.2.46. Check the version with `SELECT romedb_version()`. The full documentation is at https://romedb.com/docs.
+Tested with RomeDB 0.2.47. Check the version with `SELECT romedb_version()`. The full documentation is at https://romedb.com/docs.
 
 ## Rules
 
@@ -24,7 +24,7 @@ Tested with RomeDB 0.2.46. Check the version with `SELECT romedb_version()`. The
 10. **A row is an array,** in the order of the columns. It is not an object.
 11. **Statements of one change go in one `writeAtomic`,** without `BEGIN` or `COMMIT`. Queries of one page go in one `read`. Do not make one call for each row with `Promise.all`: a client runs 32 calls at a time.
 12. **Repeat a transaction only for `RDB_BUSY`, `RDB_BUSY_SNAPSHOT` and `RDB_WRITE_CONFLICT`,** and repeat all of it. When `error.outcome` is `'unknown'`, do not send the write again: use `recover`.
-13. **Choose the client by the disk.** No lasting disk, or not Linux x64 (Workers, Vercel, a browser, macOS): `@romedb/client`. A server with a disk on Linux x64: `@romedb/node`. Never install `@romedb/node` for a Worker.
+13. **Choose the client by the disk.** No lasting disk (Workers, Vercel, a browser): `@romedb/client`. A computer or server with a disk, on Linux, macOS (Apple silicon) or Windows: `@romedb/node`. Before 0.2.47, it runs on Linux x64 only. Never install `@romedb/node` for a Worker.
 14. **One process at a time can open a file.** To share it, let every program use `romedb serve`.
 15. **Check large queries with `EXPLAIN QUERY PLAN`.** `SEARCH` uses an index. `SCAN` reads the whole collection.
 
