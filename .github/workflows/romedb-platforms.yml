@@ -1,6 +1,11 @@
 name: RomeDB for macOS, Windows and Linux ARM64
 on:
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also build and test on GitHub's Macs, which can take long to become free
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/romedb-platforms.yml
@@ -19,15 +24,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { system: darwin-arm64, runner: macos-15, target: aarch64-apple-darwin }
-          # The oldest runner, so the build works with glibc 2.35 and later.
-          - { system: linux-arm64, runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
-          - { system: win32-x64, runner: ubuntu-24.04, target: x86_64-pc-windows-gnullvm }
-    runs-on: ${{ matrix.runner }}
+        # Without a request, the macOS package is built with romedb/scripts/build-macos.sh.
+        system: ${{ fromJSON(inputs.macos && '["linux-arm64","win32-x64","darwin-arm64"]' || '["linux-arm64","win32-x64"]') }}
+        # ubuntu-22.04-arm is the oldest runner, so the build works with glibc 2.35 and later.
+    runs-on: ${{ fromJSON('{"linux-arm64":"ubuntu-22.04-arm","win32-x64":"ubuntu-24.04","darwin-arm64":"macos-15"}')[matrix.system] }}
     timeout-minutes: 120
     env:
-      CARGO_BUILD_TARGET: ${{ matrix.target }}
+      CARGO_BUILD_TARGET: ${{ fromJSON('{"linux-arm64":"aarch64-unknown-linux-gnu","win32-x64":"x86_64-pc-windows-gnullvm","darwin-arm64":"aarch64-apple-darwin"}')[matrix.system] }}
       MACOSX_DEPLOYMENT_TARGET: '12.0'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -36,7 +39,7 @@ jobs:
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install 1.89 --profile minimal
-          rustup target add --toolchain 1.89 ${{ matrix.target }}
+          rustup target add --toolchain 1.89 "$CARGO_BUILD_TARGET"
       - name: Set up the Windows compiler
         if: matrix.system == 'win32-x64'
         run: romedb/scripts/set-up-windows-build.sh "$RUNNER_TEMP/windows"
@@ -44,17 +47,15 @@ jobs:
         run: cargo build --locked --profile romedb-production -p romedb-node -p romedb-cli
       - name: Strip and pack
         run: |
-          build="target/${{ matrix.target }}/romedb-production"
+          build="target/$CARGO_BUILD_TARGET/romedb-production"
           licenses=()
           case "${{ matrix.system }}" in
-            darwin-arm64) install_name_tool -id @rpath/romedb.node "$build/libromedb_node.dylib"
-              strip -S "$build/libromedb_node.dylib" "$build/romedb"
-              codesign --force --sign - "$build/libromedb_node.dylib" "$build/romedb" ;;
+            darwin-arm64) romedb/scripts/build-macos.sh strip "$build" ;;
             linux-arm64) strip --strip-debug "$build/libromedb_node.so" "$build/romedb" ;;
             win32-x64) llvm-strip --strip-debug "$build/romedb_node.dll" "$build/romedb.exe"
               licenses=(--license "$RUNNER_TEMP/windows/llvm-mingw/LICENSE.TXT") ;;
           esac
-          python3 romedb/scripts/pack-platform.py ${{ matrix.target }} "$build" packed ${licenses[@]+"${licenses[@]}"}
+          python3 romedb/scripts/pack-platform.py "$CARGO_BUILD_TARGET" "$build" packed ${licenses[@]+"${licenses[@]}"}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.system }}
@@ -69,13 +70,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        system: [darwin-arm64, linux-arm64, win32-x64]
+        system: ${{ fromJSON(inputs.macos && '["linux-arm64","win32-x64","darwin-arm64"]' || '["linux-arm64","win32-x64"]') }}
         node: ['22.12.0', '24.19.0']
-        include:
-          - { system: darwin-arm64, runner: macos-15 }
-          - { system: linux-arm64, runner: ubuntu-22.04-arm }
-          - { system: win32-x64, runner: windows-2025 }
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ fromJSON('{"linux-arm64":"ubuntu-22.04-arm","win32-x64":"windows-2025","darwin-arm64":"macos-15"}')[matrix.system] }}
     timeout-minutes: 40
     defaults:
       run:

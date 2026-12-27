@@ -61,7 +61,9 @@ function packWithoutAddon(name) {
 function checkCommand() {
   const folder = `romedb-${version}-${system}`;
   const windows = process.platform === 'win32';
-  execFileSync('tar', ['-xf', path.join(packed, folder + (windows ? '.zip' : '.tar.gz'))], { cwd: work });
+  // On Windows, the tar of Git takes `D:` for the name of a computer. The system's own does not.
+  const tar = windows ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar';
+  execFileSync(tar, ['-xf', path.join(packed, folder + (windows ? '.zip' : '.tar.gz'))], { cwd: work });
   const command = path.join(work, folder, 'bin', windows ? 'romedb.exe' : 'romedb');
   const output = execFileSync(command, ['--version'], { encoding: 'utf8', timeout: 60000 });
   assert(output.includes(version), output);
