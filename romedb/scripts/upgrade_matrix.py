@@ -64,6 +64,7 @@ UPGRADES = [
     Upgrade("v0239", "0.2.39", "check-v251-upgrade.cjs", "0.2.40"),
     Upgrade("v0240", "0.2.40", "check-v251-upgrade.cjs", "0.2.41"),
     Upgrade("v0241", "0.2.41", "check-v251-upgrade.cjs", "0.2.42"),
+    Upgrade("v0242", "0.2.42", "check-v251-upgrade.cjs", "0.2.43"),
 ]
 
 # 0.2.13 changed the stored value prefix from FDB to RDB and does not open files
