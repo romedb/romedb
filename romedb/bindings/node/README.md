@@ -3,12 +3,20 @@
 RomeDB is an embedded database. You query it with RomeQL, a document query
 language that also accepts SQL. This package has two parts:
 
-- A native addon that runs RomeDB inside your Node.js process. It is built for
-  Linux x64 and needs Node.js 22 or later. Node 22 and 24 are the tested versions.
+- A native addon that runs RomeDB inside your Node.js process. It needs Node.js 22 or
+  later. Node 22 and 24 are the tested versions. There are builds for these systems:
+
+  | System | Needs |
+  |---|---|
+  | Linux x64 | glibc 2.35 or later |
+  | Linux ARM64 | glibc 2.35 or later |
+  | macOS on Apple silicon | macOS 12 or later |
+  | Windows x64 | Windows 10 or later |
+
 - A client that connects to `romedb serve` or RomeDB Cloud by URL. It uses only Web
   APIs, so it also runs in Cloudflare Workers and in browsers.
 
-Other operating systems and architectures are outside this release. The addon does
+Alpine Linux and Macs with an Intel processor have no build. The addon does
 not expose the raw Turso connection. One process owns a database file at a time.
 The [deployment contract](https://github.com/romedb/romedb/blob/main/romedb/docs/deployment.md) describes this rule.
 
@@ -17,6 +25,10 @@ The [deployment contract](https://github.com/romedb/romedb/blob/main/romedb/docs
 ```sh
 npm install @romedb/node
 ```
+
+npm downloads the build for your system as an optional dependency, so do not install with
+`--omit=optional`. Install on the system that runs the program: `node_modules` copied from
+macOS to a Linux ARM64 server does not hold the build for that server.
 
 Each release publishes its Node package asset to npm unchanged. The first npm
 version, 0.2.12, differs from its asset only in `package.json` and this README. A
