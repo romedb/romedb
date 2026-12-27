@@ -1665,6 +1665,27 @@ impl TableReferences {
             })
     }
 
+    /// Whether every row this query reads has a row of the table. An outer join can have none, and
+    /// a table of an outer query can be there without a row, so its columns can all be NULL.
+    pub fn row_is_always_present(&self, internal_id: TableInternalId) -> bool {
+        let is_outer_join = |table: &JoinedTable| {
+            table
+                .join_info
+                .as_ref()
+                .is_some_and(|join_info| join_info.is_outer())
+        };
+        let has_full_outer_join = self.joined_tables.iter().any(|table| {
+            table
+                .join_info
+                .as_ref()
+                .is_some_and(|join_info| join_info.is_full_outer())
+        });
+        self.joined_tables
+            .iter()
+            .find(|table| table.internal_id == internal_id)
+            .is_some_and(|table| !is_outer_join(table) && !has_full_outer_join)
+    }
+
     /// Returns an immutable reference to the [Table] with the given identifier,
     /// where identifier is either the literal name of the table or an alias.
     pub fn find_table_by_identifier(&self, identifier: &str) -> Option<&Table> {

@@ -1,0 +1,134 @@
+@database :memory:
+
+# A key or NOT NULL column of a row that is not there is NULL, also in an index search.
+
+setup rows {
+    CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER NOT NULL);
+    INSERT INTO t VALUES(1,1),(2,2);
+    CREATE TABLE o(x INTEGER, y INTEGER);
+    INSERT INTO o VALUES(1,5),(3,7);
+    CREATE INDEX oi ON o(x);
+}
+
+@setup rows
+test missing-row-left-join-key {
+    SELECT z.x,(SELECT count(*) FROM o WHERE x>t.id) FROM o AS z LEFT JOIN t ON t.id=z.x+100 ORDER BY z.x;
+}
+expect {
+    1|0
+    3|0
+}
+
+@setup rows
+test missing-row-left-join-not-null {
+    SELECT z.x,(SELECT count(*) FROM o WHERE x>t.a),(SELECT count(*) FROM o WHERE x<t.a) FROM o AS z LEFT JOIN t ON t.id=z.x+100 ORDER BY z.x;
+}
+expect {
+    1|0|0
+    3|0|0
+}
+
+@setup rows
+test missing-row-left-join-between {
+    SELECT z.x,(SELECT count(*) FROM o WHERE x BETWEEN t.a AND 9),(SELECT count(*) FROM o WHERE x BETWEEN 0 AND t.a) FROM o AS z LEFT JOIN t ON t.id=z.x+100 ORDER BY z.x;
+}
+expect {
+    1|0|0
+    3|0|0
+}
+
+@setup rows
+test missing-row-left-join-expression {
+    SELECT z.x,(SELECT count(*) FROM o WHERE x>t.a+0) FROM o AS z LEFT JOIN t ON t.id=z.x+100 ORDER BY z.x;
+}
+expect {
+    1|0
+    3|0
+}
+
+@setup rows
+test missing-row-left-join-exists {
+    SELECT z.x FROM o AS z LEFT JOIN t ON t.id=z.x+100 WHERE EXISTS(SELECT 1 FROM o WHERE x>t.id);
+}
+expect {
+}
+
+@setup rows
+test missing-row-left-join-some {
+    SELECT z.x,t.id,(SELECT count(*) FROM o WHERE x>t.id) FROM o AS z LEFT JOIN t ON t.id=z.x ORDER BY z.x;
+}
+expect {
+    1|1|1
+    3||0
+}
+
+@setup rows
+test missing-row-left-join-is {
+    SELECT z.x,(SELECT count(*) FROM o WHERE x IS t.id) FROM o AS z LEFT JOIN t ON t.id=z.x+100 ORDER BY z.x;
+}
+expect {
+    1|0
+    3|0
+}
+
+@setup rows
+test missing-row-next-join {
+    SELECT count(*) FROM o AS z LEFT JOIN t ON t.id=z.x+100 CROSS JOIN o AS n WHERE n.x>t.id;
+}
+expect {
+    0
+}
+
+@setup rows
+test missing-row-next-left-join {
+    SELECT z.x,n.x FROM o AS z LEFT JOIN t ON t.id=z.x+100 LEFT JOIN o AS n ON n.x>t.a ORDER BY z.x;
+}
+expect {
+    1|
+    3|
+}
+
+@setup rows
+test missing-row-next-left-join-below {
+    SELECT z.x,n.x FROM o AS z LEFT JOIN t ON t.id=z.x+100 LEFT JOIN o AS n ON n.x<t.a ORDER BY z.x;
+}
+expect {
+    1|
+    3|
+}
+
+@setup rows
+test missing-row-full-join {
+    SELECT z.x,t.id,n.x FROM t FULL JOIN o AS z ON t.id=z.x+100 LEFT JOIN o AS n ON n.x>t.a ORDER BY z.x,t.id,n.x;
+}
+expect {
+    |1|3
+    |2|3
+    1||
+    3||
+}
+
+@setup rows
+test missing-row-no-rows-key {
+    SELECT count(*),(SELECT count(*) FROM o WHERE x>t.id) FROM t WHERE id>99;
+}
+expect {
+    0|0
+}
+
+@setup rows
+test missing-row-no-rows-not-null {
+    SELECT count(*),(SELECT count(*) FROM o WHERE x>t.a),(SELECT count(*) FROM o WHERE x<t.a) FROM t WHERE id>99;
+}
+expect {
+    0|0|0
+}
+
+@setup rows
+test missing-row-key-search {
+    SELECT z.x,(SELECT count(*) FROM t AS u WHERE u.id>t.a),(SELECT count(*) FROM t AS u WHERE u.id<=t.id) FROM o AS z LEFT JOIN t ON t.id=z.x+100 ORDER BY z.x;
+}
+expect {
+    1|0|0
+    3|0|0
+}

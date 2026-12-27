@@ -2175,6 +2175,21 @@ fn assign_select_subquery_eval_phases(plan: &mut SelectPlan) {
     }
 
     let has_ungrouped_aggregates = !plan.aggregates.is_empty() && !has_grouped_output;
+    if has_ungrouped_aggregates {
+        let correlated_subquery_ids = plan
+            .non_from_clause_subqueries
+            .iter()
+            .filter(|subquery| {
+                subquery.correlated && !aggregate_subquery_ids.contains(&subquery.internal_id)
+            })
+            .map(|subquery| subquery.internal_id)
+            .collect::<Vec<_>>();
+        for rc in plan.result_columns.iter_mut() {
+            if expr_reads_subquery(&rc.expr, &correlated_subquery_ids) {
+                rc.contains_aggregates = true;
+            }
+        }
+    }
     let mut subquery_ids_after_aggregation: Vec<ast::TableInternalId> = Vec::new();
     if has_ungrouped_aggregates {
         for expr in plan.expressions_after_aggregation() {

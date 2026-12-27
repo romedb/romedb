@@ -1,0 +1,199 @@
+@database :memory:
+
+# A correlated subquery beside an aggregate gives its own value, also when no rows match.
+
+setup rows {
+    CREATE TABLE t(a INTEGER, b INTEGER);
+    INSERT INTO t VALUES(1,10),(2,20),(3,30);
+    CREATE TABLE o(x INTEGER, y INTEGER);
+    INSERT INTO o VALUES(1,5),(3,7),(NULL,8);
+    CREATE TABLE e(a INTEGER PRIMARY KEY, b TEXT);
+}
+
+@setup rows
+test subquery-beside-aggregate-count-of-other-table {
+    SELECT count(*),(SELECT count(*) FROM o WHERE x=t.a) FROM t WHERE a=9;
+}
+expect {
+    0|0
+}
+
+@setup rows
+test subquery-beside-aggregate-constant {
+    SELECT count(*),(SELECT coalesce(t.a,'none')) FROM t WHERE a=9;
+}
+expect {
+    0|none
+}
+
+@setup rows
+test subquery-beside-aggregate-null-match {
+    SELECT count(*),(SELECT y FROM o WHERE x IS t.a) FROM t WHERE a=9;
+}
+expect {
+    0|8
+}
+
+@setup rows
+test subquery-beside-aggregate-exists {
+    SELECT count(*),EXISTS(SELECT 1 FROM o WHERE x IS t.a),NOT EXISTS(SELECT 1 FROM o WHERE x=t.a) FROM t WHERE a=9;
+}
+expect {
+    0|1|1
+}
+
+@setup rows
+test subquery-beside-aggregate-in-list {
+    SELECT count(*),5 IN (SELECT y FROM o WHERE x IS NOT t.a),6 IN (SELECT y FROM o WHERE x=t.a) FROM t WHERE a=9;
+}
+expect {
+    0|1|0
+}
+
+@setup rows
+test subquery-beside-aggregate-max {
+    SELECT max(b),(SELECT count(*) FROM o WHERE x=t.a) FROM t WHERE a=9;
+}
+expect {
+    |0
+}
+
+@setup rows
+test subquery-beside-aggregate-union {
+    SELECT count(*),(SELECT y FROM o WHERE x=t.a UNION SELECT 9) FROM t WHERE a=9;
+}
+expect {
+    0|9
+}
+
+@setup rows
+test subquery-beside-aggregate-empty-table {
+    SELECT count(*),(SELECT count(*) FROM o WHERE x=e.a) FROM e;
+}
+expect {
+    0|0
+}
+
+@setup rows
+test subquery-beside-aggregate-empty-table-text {
+    SELECT max(a),(SELECT ifnull(e.b,'none')) FROM e;
+}
+expect {
+    |none
+}
+
+@setup rows
+test subquery-beside-aggregate-with-column {
+    SELECT a,count(*),(SELECT count(*) FROM o WHERE x=t.a),b FROM t WHERE a=9;
+}
+expect {
+    |0|0|
+}
+
+@setup rows
+test subquery-beside-aggregate-two-tables {
+    SELECT count(*),(SELECT count(*) FROM o AS i WHERE i.x=t.a OR i.x=o.x) FROM t JOIN o ON o.x=t.a WHERE t.a=9;
+}
+expect {
+    0|0
+}
+
+@setup rows
+test subquery-beside-aggregate-nested {
+    SELECT count(*),(SELECT (SELECT count(*) FROM o WHERE x=t.a)+1) FROM t WHERE a=9;
+}
+expect {
+    0|1
+}
+
+@setup rows
+test subquery-beside-aggregate-in-expression {
+    SELECT count(*),1+(SELECT count(*) FROM o WHERE x=t.a),b FROM t WHERE a=9;
+}
+expect {
+    0|1|
+}
+
+@setup rows
+test subquery-beside-aggregate-having {
+    SELECT count(*),(SELECT count(*) FROM o WHERE x=t.a) FROM t WHERE a=9 HAVING count(*)=0;
+}
+expect {
+    0|0
+}
+
+@setup rows
+test subquery-beside-aggregate-offset {
+    SELECT count(*),(SELECT count(*) FROM o WHERE x=t.a) FROM t WHERE a=9 LIMIT 1 OFFSET 1;
+}
+expect {
+}
+
+@setup rows
+test subquery-beside-aggregate-union-all {
+    SELECT count(*),(SELECT count(*) FROM o WHERE x=t.a) FROM t WHERE a=9 UNION ALL SELECT count(*),(SELECT count(*) FROM o WHERE x=t.a) FROM t WHERE a=1;
+}
+expect {
+    0|0
+    1|1
+}
+
+@setup rows
+test subquery-beside-aggregate-inside-correlated {
+    SELECT o.x,(SELECT (SELECT count(*) FROM o AS i WHERE i.x=t.a)+count(*) FROM t WHERE t.a=o.x) FROM o ORDER BY o.x;
+}
+expect {
+    |0
+    1|2
+    3|2
+}
+
+@setup rows
+test subquery-beside-aggregate-inside-correlated-alone {
+    SELECT q.x,(SELECT v FROM (SELECT count(*) AS c,(SELECT count(*) FROM o AS i WHERE i.x=t.a) AS v FROM t WHERE t.a=q.x)) FROM o AS q ORDER BY q.x;
+}
+expect {
+    |0
+    1|1
+    3|1
+}
+
+@setup rows
+test subquery-beside-aggregate-some-rows-max {
+    SELECT max(b),(SELECT count(*) FROM o WHERE x=t.a) FROM t WHERE a<3;
+}
+expect {
+    20|0
+}
+
+@setup rows
+test subquery-beside-aggregate-some-rows-min {
+    SELECT min(b),(SELECT y FROM o WHERE x=t.a),a FROM t;
+}
+expect {
+    10|5|1
+}
+
+@setup rows
+test subquery-beside-aggregate-order-by {
+    SELECT count(*),(SELECT count(*) FROM o WHERE x=t.a) AS n FROM t WHERE a=9 ORDER BY n;
+}
+expect {
+    0|0
+}
+
+@setup rows
+test subquery-beside-aggregate-distinct {
+    SELECT DISTINCT count(*),(SELECT count(*) FROM o WHERE x=t.a) FROM t WHERE a=9;
+}
+expect {
+    0|0
+}
+
+@setup rows
+test subquery-beside-aggregate-in-aggregate-too {
+    SELECT sum((SELECT count(*) FROM o WHERE x=t.a)),(SELECT count(*) FROM o WHERE x=t.a) FROM t WHERE a=9;
+}
+expect {
+    |0
+}
