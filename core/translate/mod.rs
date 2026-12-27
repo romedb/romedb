@@ -571,11 +571,11 @@ mod tests {
     fn view_expansion_restores_context_after_errors() {
         let mut program =
             ProgramBuilder::new(QueryMode::Normal, None, ProgramBuilderOpts::new(0, 0, 0));
-        program.push_cte_being_defined("caller".into());
+        program.push_cte_being_defined("caller".into(), 0);
 
         let result = program.with_view_expansion(0, "v", |program| {
             assert!(!program.is_cte_being_defined("caller"));
-            program.push_cte_being_defined("outer_view".into());
+            program.push_cte_being_defined("outer_view".into(), 1);
 
             // The same view name in another schema is not a circular reference.
             program.with_view_expansion(1, "v", |program| {

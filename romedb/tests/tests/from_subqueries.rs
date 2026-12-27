@@ -194,3 +194,65 @@ fn unknown_names_in_from_subqueries_keep_their_error() {
         assert!(!error.contains("__romedb"), "{sql}: {error}");
     }
 }
+
+#[test]
+fn union_queries_read_the_outer_query_two_subqueries_down() {
+    let (_database, connection) = setup();
+    for (sql, expected) in [
+        ("SELECT id FROM t WHERE EXISTS(SELECT 1 FROM o WHERE x>99 UNION SELECT o.x FROM o WHERE o.x IN (SELECT e.x FROM o e WHERE e.y IN (SELECT f.y FROM o f WHERE f.x>t.id))) ORDER BY id", &[1, 2][..]),
+        ("SELECT id FROM t WHERE EXISTS(SELECT 1 FROM o WHERE x>99 UNION SELECT o.x FROM o WHERE o.x IN (SELECT e.x FROM o e WHERE e.x<(SELECT count(*) FROM o f WHERE f.x>t.id))) ORDER BY id", &[1, 2]),
+        ("SELECT p.n FROM posts p WHERE EXISTS(SELECT 1 FROM o WHERE x>99 UNION SELECT o.x FROM o WHERE o.x IN (SELECT e.x FROM o e WHERE e.y IN (SELECT f.y FROM o f WHERE f.x>p.n))) ORDER BY p.n", &[1]),
+        ("SELECT p.n FROM posts p WHERE EXISTS(SELECT 1 FROM o WHERE x>99 UNION SELECT o.x FROM o WHERE o.x IN (SELECT e.x FROM notes e WHERE e.x>p.n AND e.x>(SELECT count(*) FROM o f WHERE f.x>p.n))) ORDER BY p.n", &[1]),
+        ("SELECT p.n FROM posts p WHERE EXISTS(SELECT 1 FROM o WHERE x>99 UNION SELECT o.x FROM o WHERE o.y IN (SELECT e.y FROM o e WHERE e.x>p.n AND e.x IN (SELECT f.x FROM notes f WHERE f.x>p.n))) ORDER BY p.n", &[1]),
+        ("SELECT p.n FROM posts p WHERE p.n NOT IN (SELECT 5 FROM o WHERE x>99 UNION SELECT o.x FROM o WHERE o.y IN (SELECT e.y FROM o e WHERE e.x>p.n AND e.x IN (SELECT f.x FROM notes f WHERE f.x>p.n))) ORDER BY p.n", &[1, 9]),
+    ] {
+        let expected = expected.iter().map(|id| vec![Value::Integer(*id)]);
+        assert_eq!(run(&connection, sql), expected.collect::<Vec<_>>(), "{sql}");
+    }
+}
+
+#[test]
+fn the_first_with_query_and_union_queries_read_subqueries_in_from() {
+    let (_database, connection) = setup();
+    for (sql, expected) in [
+        ("WITH b AS (SELECT q.x FROM (SELECT x+1 AS x FROM o) AS q) SELECT x FROM b ORDER BY x", &[2, 4, 5][..]),
+        ("WITH b AS (SELECT q.x FROM (SELECT x FROM notes) AS q), a AS (SELECT 1 AS n) SELECT b.x FROM a, b ORDER BY b.x", &[3, 4]),
+        ("WITH b AS (SELECT 4 AS x), c AS (SELECT q.x FROM (SELECT p.x FROM b AS p) AS q UNION SELECT x+1 FROM b) SELECT x FROM c ORDER BY x", &[4, 5]),
+        ("SELECT x FROM (WITH b AS (SELECT x FROM notes), c AS (SELECT q.x FROM (SELECT p.x FROM b AS p) AS q UNION SELECT x+10 FROM b) SELECT x FROM c) ORDER BY x", &[3, 4, 13, 14]),
+    ] {
+        let expected = expected.iter().map(|id| vec![Value::Integer(*id)]);
+        assert_eq!(run(&connection, sql), expected.collect::<Vec<_>>(), "{sql}");
+    }
+}
+
+#[test]
+fn a_table_between_two_collections_reads_the_outer_one() {
+    let (_database, connection) = setup();
+    for (sql, expected) in [
+        ("SELECT n.x FROM notes n WHERE n.x IN (SELECT e.x FROM o e WHERE e.x<>n.y AND EXISTS (SELECT 1 FROM notes f WHERE f.x<>e.y)) ORDER BY n.x", &[3, 4][..]),
+        ("SELECT n.x FROM notes n WHERE EXISTS (SELECT e.x FROM o e WHERE e.x>n.y AND EXISTS (SELECT 1 FROM notes f WHERE f.x<>e.y)) ORDER BY n.x", &[4]),
+        ("SELECT n.x FROM notes n WHERE n.x=(SELECT max(e.x) FROM o e WHERE e.x<>n.y AND EXISTS (SELECT 1 FROM notes f WHERE f.x<>e.y)) ORDER BY n.x", &[4]),
+        ("SELECT n.x FROM notes n WHERE n.x IN (SELECT e.x FROM o e WHERE e.x<>n.y AND e.x IN (SELECT o.x FROM o WHERE o.x IN (SELECT f.x FROM notes f WHERE f.x>=e.x))) ORDER BY n.x", &[3, 4]),
+        ("SELECT (SELECT count(*) FROM o e WHERE e.x<n.x AND e.y<>(SELECT min(f.y) FROM notes f)) FROM notes n ORDER BY n.x", &[1, 2]),
+        ("SELECT n.x FROM notes n WHERE EXISTS (SELECT 9 FROM o WHERE x>99 UNION SELECT e.x FROM o e WHERE e.x>n.y AND EXISTS (SELECT 1 FROM notes f WHERE f.x<>e.y)) ORDER BY n.x", &[4]),
+    ] {
+        let expected = expected.iter().map(|id| vec![Value::Integer(*id)]);
+        assert_eq!(run(&connection, sql), expected.collect::<Vec<_>>(), "{sql}");
+    }
+}
+
+#[test]
+fn nested_with_queries_read_the_names_around_them() {
+    let (_database, connection) = setup();
+    for (sql, expected) in [
+        ("WITH b AS (SELECT 1 AS x), c AS (WITH d AS (SELECT x+1 AS x FROM b) SELECT q.x FROM (SELECT x FROM o) AS q) SELECT x FROM c ORDER BY x", &[1, 3, 4][..]),
+        ("SELECT x FROM (WITH b AS (SELECT 1 AS x), c AS (WITH d AS (SELECT x+1 AS x FROM b) SELECT q.x FROM (SELECT x FROM o) AS q, d WHERE q.x>d.x) SELECT x FROM c) ORDER BY x", &[3, 4]),
+        ("WITH b AS (SELECT 1 AS x), c AS (WITH d AS (SELECT x+1 AS x FROM b) SELECT q.x FROM (SELECT x FROM o) AS q UNION SELECT q.x FROM (SELECT x+9 AS x FROM d) AS q) SELECT x FROM c ORDER BY x", &[1, 3, 4, 11]),
+        ("WITH b AS (SELECT 1 AS x), c AS (WITH b AS (SELECT 2 AS x), d AS (SELECT x FROM b) SELECT q.x FROM (SELECT x FROM d) AS q) SELECT x FROM c", &[2]),
+        ("WITH b AS (SELECT 1 AS x) SELECT x FROM (WITH b AS (SELECT 2 AS x) SELECT q.x FROM (SELECT x FROM b) AS q)", &[2]),
+        ("WITH b AS (SELECT 1 AS x) SELECT o.x FROM o WHERE o.x IN (WITH d AS (SELECT x+1 AS x FROM b) SELECT q.x+1 FROM (SELECT x FROM d) AS q) ORDER BY o.x", &[3]),
+    ] {
+        let expected = expected.iter().map(|id| vec![Value::Integer(*id)]);
+        assert_eq!(run(&connection, sql), expected.collect::<Vec<_>>(), "{sql}");
+    }
+}

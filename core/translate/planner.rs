@@ -75,7 +75,7 @@ fn collect_cte_definitions(with: With, program: &mut ProgramBuilder) -> Result<V
             crate::bail_parse_error!("duplicate WITH table name: {}", cte.tbl_name.as_str());
         }
 
-        let mut referenced_table_names = Vec::new();
+        let mut referenced_table_names = ReferencedTableNames::default();
         collect_from_clause_table_refs(&cte.select, &mut referenced_table_names);
         let references_itself = RecursiveRefCounter { cte_name: &name }
             .count_select(&cte.select, &mut RecursiveRefScope::new())
@@ -101,29 +101,104 @@ fn collect_cte_definitions(with: With, program: &mut ProgramBuilder) -> Result<V
             .iter()
             .enumerate()
             .filter(|(candidate_index, definition)| {
-                *candidate_index != cte_index && referenced_table_names.contains(&definition.name)
+                *candidate_index != cte_index
+                    && referenced_table_names.read.contains(&definition.name)
             })
             .map(|(candidate_index, _)| candidate_index)
             .collect();
     }
+    for (cte_index, referenced_table_names) in referenced_table_names_by_cte.iter().enumerate() {
+        for candidate_index in 0..definitions.len() {
+            if referenced_table_names
+                .in_unread_ctes
+                .contains(&definitions[candidate_index].name)
+                && !definitions[cte_index]
+                    .referenced_cte_indices
+                    .contains(&candidate_index)
+                && !cte_reads(&definitions, candidate_index, cte_index)
+            {
+                definitions[cte_index]
+                    .referenced_cte_indices
+                    .push(candidate_index);
+            }
+        }
+    }
     Ok(definitions)
+}
+
+/// Whether a CTE is, or reads, another one, also through further CTEs.
+fn cte_reads(definitions: &[CteDefinition], reader: usize, target: usize) -> bool {
+    let mut pending = vec![reader];
+    let mut visited = vec![false; definitions.len()];
+    while let Some(index) = pending.pop() {
+        if index == target {
+            return true;
+        }
+        if !std::mem::replace(&mut visited[index], true) {
+            pending.extend_from_slice(&definitions[index].referenced_cte_indices);
+        }
+    }
+    false
+}
+
+/// Table names in a SELECT, without the names that its own WITH clauses define.
+#[derive(Default)]
+struct ReferencedTableNames {
+    read: Vec<String>,
+    /// Names in nested CTEs that no query reads. Those CTEs are planned too.
+    in_unread_ctes: Vec<String>,
 }
 
 /// Collect all table names referenced in a SELECT's FROM clause.
 /// Used to determine which earlier CTEs a CTE directly depends on.
-fn collect_from_clause_table_refs(select: &Select, out: &mut Vec<String>) {
-    collect_from_select_body(&select.body, out);
-    collect_subquery_table_refs_in_select_exprs(select, out);
+fn collect_from_clause_table_refs(select: &Select, out: &mut ReferencedTableNames) {
+    let mut names = ReferencedTableNames::default();
+    collect_from_select_body(&select.body, &mut names);
+    collect_subquery_table_refs_in_select_exprs(select, &mut names);
+    if let Some(with) = &select.with {
+        replace_names_of_nested_ctes(with, &mut names);
+    }
+    out.read.append(&mut names.read);
+    out.in_unread_ctes.append(&mut names.in_unread_ctes);
 }
 
-fn collect_from_select_body(body: &ast::SelectBody, out: &mut Vec<String>) {
+/// A name that a nested WITH clause defines is not a table outside of it. The tables that
+/// the nested CTE reads are.
+fn replace_names_of_nested_ctes(with: &With, names: &mut ReferencedTableNames) {
+    let mut unread = with.ctes.iter().collect::<Vec<_>>();
+    while let Some(position) = unread
+        .iter()
+        .position(|cte| names.read.contains(&normalize_ident(cte.tbl_name.as_str())))
+    {
+        let cte = unread.remove(position);
+        collect_from_clause_table_refs(&cte.select, names);
+    }
+    for cte in unread {
+        let mut unread_names = ReferencedTableNames::default();
+        collect_from_clause_table_refs(&cte.select, &mut unread_names);
+        names.in_unread_ctes.append(&mut unread_names.read);
+        names
+            .in_unread_ctes
+            .append(&mut unread_names.in_unread_ctes);
+    }
+    let is_defined_outside = |name: &String| {
+        !with
+            .ctes
+            .iter()
+            .any(|cte| normalize_ident(cte.tbl_name.as_str()) == *name)
+    };
+    names.read.retain(is_defined_outside);
+    names.in_unread_ctes.retain(is_defined_outside);
+}
+
+fn collect_from_select_body(body: &ast::SelectBody, out: &mut ReferencedTableNames) {
     collect_from_one_select(&body.select, out);
     for compound in &body.compounds {
         collect_from_one_select(&compound.select, out);
     }
 }
 
-fn collect_from_one_select(one: &ast::OneSelect, out: &mut Vec<String>) {
+fn collect_from_one_select(one: &ast::OneSelect, out: &mut ReferencedTableNames) {
     match one {
         ast::OneSelect::Select { from, .. } => {
             if let Some(from_clause) = from {
@@ -374,16 +449,16 @@ impl RecursiveRefCounter<'_> {
     }
 }
 
-fn collect_from_select_table(table: &ast::SelectTable, out: &mut Vec<String>) {
+fn collect_from_select_table(table: &ast::SelectTable, out: &mut ReferencedTableNames) {
     match table {
         ast::SelectTable::Table(qualified_name, _, _) => {
             if qualified_name.db_name.is_none() {
-                out.push(normalize_ident(qualified_name.name.as_str()));
+                out.read.push(normalize_ident(qualified_name.name.as_str()));
             }
         }
         ast::SelectTable::TableCall(qualified_name, args, _) => {
             if qualified_name.db_name.is_none() {
-                out.push(normalize_ident(qualified_name.name.as_str()));
+                out.read.push(normalize_ident(qualified_name.name.as_str()));
             }
             for arg in args {
                 collect_subquery_table_refs_in_expr(arg, out);
@@ -405,7 +480,7 @@ fn collect_from_select_table(table: &ast::SelectTable, out: &mut Vec<String>) {
 }
 
 /// Collect table references from subqueries embedded in expressions.
-fn collect_subquery_table_refs_in_select_exprs(select: &Select, out: &mut Vec<String>) {
+fn collect_subquery_table_refs_in_select_exprs(select: &Select, out: &mut ReferencedTableNames) {
     collect_subquery_table_refs_in_one_select(&select.body.select, out);
     for compound in &select.body.compounds {
         collect_subquery_table_refs_in_one_select(&compound.select, out);
@@ -423,7 +498,7 @@ fn collect_subquery_table_refs_in_select_exprs(select: &Select, out: &mut Vec<St
     }
 }
 
-fn collect_subquery_table_refs_in_one_select(one: &ast::OneSelect, out: &mut Vec<String>) {
+fn collect_subquery_table_refs_in_one_select(one: &ast::OneSelect, out: &mut ReferencedTableNames) {
     match one {
         ast::OneSelect::Select {
             columns,
@@ -468,7 +543,7 @@ fn collect_subquery_table_refs_in_one_select(one: &ast::OneSelect, out: &mut Vec
     }
 }
 
-fn collect_subquery_table_refs_in_expr(expr: &Expr, out: &mut Vec<String>) {
+fn collect_subquery_table_refs_in_expr(expr: &Expr, out: &mut ReferencedTableNames) {
     let _ = walk_expr(expr, &mut |node: &Expr| -> Result<WalkControl> {
         match node {
             Expr::Exists(select) | Expr::Subquery(select) => {
@@ -1200,7 +1275,7 @@ fn plan_cte(
 
     // Plan only the other CTEs this definition names. Planning every preceding
     // CTE here would repeatedly plan the same transitive dependencies.
-    program.push_cte_being_defined(cte_definition.name.clone());
+    program.push_cte_being_defined(cte_definition.name.clone(), cte_definition.cte_id);
     let outer_query_refs: Result<Vec<OuterQueryReference>> = (|| {
         let mut outer_query_refs = base_outer_query_refs.to_vec();
         for &referenced_cte_index in &cte_definition.referenced_cte_indices {
@@ -1239,7 +1314,7 @@ fn plan_cte(
         }
         Ok(outer_query_refs)
     })();
-    program.pop_cte_being_defined();
+    program.pop_cte_being_defined(cte_definition.cte_id);
     let outer_query_refs = outer_query_refs?;
 
     let cte_query_plan = if cte_definition.references_itself {
@@ -1253,7 +1328,7 @@ fn plan_cte(
     } else {
         // A non-recursive CTE cannot read a table or view with the same name.
         // Keep that name hidden while planning so the lookup reports a circular reference.
-        program.push_cte_being_defined(cte_definition.name.clone());
+        program.push_cte_being_defined(cte_definition.name.clone(), cte_definition.cte_id);
         let plan = prepare_select_plan(
             cte_definition.select.clone(),
             resolver,
@@ -1262,7 +1337,7 @@ fn plan_cte(
             QueryDestination::placeholder_for_subquery(),
             connection,
         );
-        program.pop_cte_being_defined();
+        program.pop_cte_being_defined(cte_definition.cte_id);
         plan?
     };
 
@@ -1604,7 +1679,7 @@ fn parse_from_clause_table(
             for (cte_definition_index, cte_definition) in cte_definitions.iter().enumerate() {
                 if outer_query_refs_for_subquery
                     .iter()
-                    .any(|reference| reference.identifier == cte_definition.name)
+                    .any(|reference| reference.cte_id == Some(cte_definition.cte_id))
                 {
                     continue;
                 }
@@ -1742,9 +1817,14 @@ fn parse_table(
         }
 
         // A non-recursive CTE cannot read its own name, even when a table or view
-        // with that name exists.
-        if program.is_cte_being_defined(&normalized_qualified_name) {
-            crate::bail_parse_error!("circular reference: {}", table_name.as_str());
+        // with that name exists. A CTE inside it can have the same name, and a later ID.
+        if let Some(cte_id) = program.cte_being_defined(&normalized_qualified_name) {
+            let is_defined_inside = table_references
+                .find_cte_outer_query_ref_by_identifier(&normalized_qualified_name)
+                .is_some_and(|reference| reference.cte_id.is_some_and(|id| id > cte_id));
+            if !is_defined_inside {
+                crate::bail_parse_error!("circular reference: {}", table_name.as_str());
+            }
         }
 
         // A CTE can read another CTE defined by the surrounding WITH clause.
@@ -1779,7 +1859,7 @@ fn parse_table(
                     cte_select,
                     resolver,
                     program,
-                    table_references.outer_query_refs(),
+                    &table_references.outer_query_refs_visible_to_cte(outer_ref),
                     QueryDestination::placeholder_for_subquery(),
                     connection,
                 )?;

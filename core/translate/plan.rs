@@ -1737,7 +1737,20 @@ impl TableReferences {
     ) -> Option<&OuterQueryReference> {
         self.outer_query_refs
             .iter()
-            .find(|t| t.identifier == identifier && t.is_cte_name_in_scope())
+            .filter(|t| t.identifier == identifier && t.is_cte_name_in_scope())
+            .min_by_key(|t| (t.scope_depth, std::cmp::Reverse(t.cte_id)))
+    }
+
+    /// The outer tables and CTEs that a CTE could read where it was written.
+    pub fn outer_query_refs_visible_to_cte(
+        &self,
+        cte: &OuterQueryReference,
+    ) -> Vec<OuterQueryReference> {
+        self.outer_query_refs
+            .iter()
+            .filter(|t| t.scope_depth >= cte.scope_depth)
+            .cloned()
+            .collect()
     }
 
     /// Marks the pre-planned [OuterQueryReference] with the given identifier as
@@ -4138,7 +4151,17 @@ fn eval_at_for_select_plan(
         }
     }
     for subquery in plan.non_from_clause_subqueries.iter() {
-        let eval_at_inner = subquery.get_eval_at(join_order, table_references)?;
+        let eval_at_inner = match &subquery.state {
+            SubqueryState::Unevaluated { .. } => {
+                subquery.get_eval_at(join_order, table_references)?
+            }
+            SubqueryState::Evaluated { outer_ref_ids, .. } => outer_ref_ids
+                .iter()
+                .filter_map(|id| resolve_outer_ref_loop(*id, join_order, table_references))
+                .map(EvalAt::Loop)
+                .max()
+                .unwrap_or(EvalAt::BeforeLoop),
+        };
         eval_at = eval_at.max(eval_at_inner);
     }
     for joined_table in plan.table_references.joined_tables().iter() {
