@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "target": "x86_64-unknown-linux-gnu",
-  "inventorySha256": "344d8617cb355e2c5143ba0f1e9727c0a3c6a8294d84a84b58d20c95dcef1a61",
+  "inventorySha256": "b233e4837c15fe91ee4a5af1404e03c82a406ec7e72adb4e52b94e9ca630f268",
   "scope": "Checksummed crate archive notice candidates; not complete notices or linked-binary evidence",
   "packages": [
     {
@@ -3214,17 +3214,17 @@
     },
     {
       "name": "romedb-node",
-      "version": "0.2.43",
+      "version": "0.2.44",
       "status": "workspace_source_requires_separate_review"
     },
     {
       "name": "romedb",
-      "version": "0.2.43",
+      "version": "0.2.44",
       "status": "workspace_source_requires_separate_review"
     },
     {
       "name": "romeql-parser",
-      "version": "0.2.43",
+      "version": "0.2.44",
       "status": "workspace_source_requires_separate_review"
     },
     {
