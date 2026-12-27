@@ -27,13 +27,16 @@ use crate::{
             eqp_detail_for_rowid_search, eqp_detail_for_table_op, EqpDetail, EqpJoin, EqpSubquery,
             EqpSubqueryExec,
         },
-        expr::{get_expr_affinity, unwrap_parens, walk_expr, walk_expr_mut, WalkControl},
+        expr::{
+            expr_reads_a_column, get_expr_affinity, unwrap_parens, walk_expr, walk_expr_mut,
+            WalkControl,
+        },
         optimizer::optimize_select_plan,
         plan::{
             plan_has_outer_scope_dependency, plan_is_correlated, plan_reads_outer_tables,
             ColumnUsedMask, EvalAt, JoinOrderMember, JoinedTable, NonFromClauseSubquery,
-            OuterQueryReference, Plan, SubqueryEvalPhase, SubqueryOrigin, SubqueryPosition,
-            SubqueryState, TableReferences, WhereTerm,
+            OuterQueryReference, Plan, SelectNames, SubqueryEvalPhase, SubqueryOrigin,
+            SubqueryPosition, SubqueryState, TableReferences, WhereTerm,
         },
         select::prepare_select_plan,
     },
@@ -265,8 +268,10 @@ pub fn plan_subqueries_from_select_plan(
         }
         None => Vec::new(),
     };
+    let select_names = select_names_for_subqueries(plan)?;
     let mut cse_map: Vec<(ast::Expr, ast::Expr)> = Vec::new();
     let mut same_query_map: Vec<(ast::Expr, TableInternalId, SubqueryOrigin)> = Vec::new();
+    let aggregates_before = resolver.count_aggregates_from_subqueries();
     // WHERE
     {
         crate::stack::trace_stack!("select_where");
@@ -283,7 +288,13 @@ pub fn plan_subqueries_from_select_plan(
             &mut cse_map,
             &mut same_query_map,
             &[],
+            &SelectNames::default(),
         )?;
+    }
+
+    // The rows are not chosen yet, so an aggregate of them has no value here.
+    if resolver.count_aggregates_from_subqueries() > aggregates_before {
+        crate::bail_parse_error!("misuse of aggregate function in the WHERE clause");
     }
 
     // GROUP BY
@@ -303,7 +314,11 @@ pub fn plan_subqueries_from_select_plan(
                 &mut cse_map,
                 &mut same_query_map,
                 &shared_subqueries,
+                &SelectNames::default(),
             )?;
+        }
+        if resolver.count_aggregates_from_subqueries() > aggregates_before {
+            crate::bail_parse_error!("aggregate functions are not allowed in the GROUP BY clause");
         }
         if let Some(having) = group_by.having.as_mut() {
             crate::stack::trace_stack!("select_having");
@@ -320,6 +335,7 @@ pub fn plan_subqueries_from_select_plan(
                 &mut cse_map,
                 &mut same_query_map,
                 &[],
+                &select_names,
             )?;
         }
     }
@@ -340,6 +356,7 @@ pub fn plan_subqueries_from_select_plan(
             &mut cse_map,
             &mut same_query_map,
             &shared_subqueries,
+            &SelectNames::default(),
         )?;
     }
 
@@ -359,6 +376,7 @@ pub fn plan_subqueries_from_select_plan(
             &mut cse_map,
             &mut same_query_map,
             &[],
+            &select_names,
         )?;
     }
 
@@ -442,6 +460,7 @@ pub fn plan_subqueries_from_where_clause(
         &mut Vec::new(),
         &mut Vec::new(),
         &[],
+        &SelectNames::default(),
     )?;
 
     update_column_used_masks(table_references, non_from_clause_subqueries)?;
@@ -473,6 +492,7 @@ pub fn plan_subqueries_from_values(
         &mut Vec::new(),
         &mut Vec::new(),
         &[],
+        &SelectNames::default(),
     )?;
 
     update_column_used_masks(table_references, non_from_clause_subqueries)?;
@@ -503,6 +523,7 @@ pub fn plan_subqueries_from_update_sets(
         &mut Vec::new(),
         &mut Vec::new(),
         &[],
+        &SelectNames::default(),
     )?;
 
     update_column_used_masks(table_references, non_from_clause_subqueries)?;
@@ -540,6 +561,7 @@ pub fn plan_subqueries_from_returning(
         &mut Vec::new(),
         &mut Vec::new(),
         &[],
+        &SelectNames::default(),
     )?;
 
     update_column_used_masks(table_references, non_from_clause_subqueries)?;
@@ -571,6 +593,45 @@ pub fn plan_subqueries_from_trigger_when_clause(
         &mut Vec::new(),
         &mut Vec::new(),
         &[],
+        &SelectNames::default(),
+    )
+}
+
+/// The names of the select list that a subquery in `HAVING` or `ORDER BY` can use. An expression
+/// with a subquery or a window function is left out: its value does not exist yet at that point.
+/// So is `count(*)`, which would look like the subquery's own `count(*)`.
+fn select_names_for_subqueries(plan: &SelectPlan) -> Result<SelectNames> {
+    let mut names = Vec::new();
+    for column in &plan.result_columns {
+        let Some(alias) = &column.alias else { continue };
+        let mut usable = true;
+        walk_expr(&column.expr, &mut |e: &ast::Expr| -> Result<WalkControl> {
+            usable &= !matches!(
+                e,
+                ast::Expr::Subquery(_)
+                    | ast::Expr::Exists(_)
+                    | ast::Expr::InSelect { .. }
+                    | ast::Expr::SubqueryResult { .. }
+            ) && !is_window_call(e)
+                && !(is_aggregate_call(e) && !expr_reads_a_column(e));
+            Ok(WalkControl::Continue)
+        })?;
+        if usable {
+            names.push((alias.clone(), column.expr.clone()));
+        }
+    }
+    Ok(Arc::new(names))
+}
+
+fn is_aggregate_call(expr: &ast::Expr) -> bool {
+    let (name, args) = match expr {
+        ast::Expr::FunctionCall { name, args, .. } => (name, args.len()),
+        ast::Expr::FunctionCallStar { name, .. } => (name, 0),
+        _ => return false,
+    };
+    matches!(
+        crate::function::Func::resolve_function(name.as_str(), args),
+        Ok(Some(crate::function::Func::Agg(_)))
     )
 }
 
@@ -590,6 +651,7 @@ fn plan_subqueries_with_outer_query_access<'a>(
     cse_map: &mut Vec<(ast::Expr, ast::Expr)>,
     same_query_map: &mut Vec<(ast::Expr, TableInternalId, SubqueryOrigin)>,
     shared: &[ast::Expr],
+    select_names: &SelectNames,
 ) -> Result<()> {
     // Most subqueries can reference columns from the outer query,
     // including nested cases where a subquery inside a subquery references columns from its parent's parent
@@ -616,6 +678,7 @@ fn plan_subqueries_with_outer_query_access<'a>(
                     cte_definition_only: false,
                     rowid_referenced: false,
                     scope_depth: 0,
+                    select_names: select_names.clone(),
                 };
                 Ok::<_, crate::LimboError>(outer_ref)
             })
@@ -632,6 +695,7 @@ fn plan_subqueries_with_outer_query_access<'a>(
                     cte_definition_only: t.cte_definition_only,
                     rowid_referenced: false,
                     scope_depth: t.scope_depth + 1,
+                    select_names: t.select_names.clone(),
                 })
             }))
             .try_collect::<Result<crate::alloc::Vec<_>>>()??;
@@ -2254,13 +2318,19 @@ fn assign_select_subquery_eval_phases(plan: &mut SelectPlan) {
         }
     }
 
+    let own_tables = plan
+        .table_references
+        .joined_tables()
+        .iter()
+        .map(|table| table.internal_id)
+        .collect::<Vec<_>>();
     let mut outer_aggregate_subquery_ids: Vec<ast::TableInternalId> = Vec::new();
     for subquery in plan.non_from_clause_subqueries.iter_mut() {
         // A subquery that reads an aggregate the outer query computes must run
         // in the outer query's aggregate-output phase, after that aggregate has
         // been finalized into a register; run earlier, the aggregate expression
         // inside the subquery has no register to read.
-        if subquery_reads_outer_aggregate(subquery) {
+        if subquery_reads_outer_aggregate(subquery, &own_tables, &[]) {
             subquery.eval_phase = if has_grouped_output {
                 SubqueryEvalPhase::GroupedOutput
             } else {
@@ -2317,47 +2387,101 @@ fn expr_reads_subquery(expr: &ast::Expr, subquery_ids: &[ast::TableInternalId]) 
     found
 }
 
-/// True when a result column of the subquery contains an aggregate whose value
-/// the outer query computes: a plain aggregate call that is not one of the
-/// subquery's own aggregates, because its argument referenced an outer column
-/// and it was moved to the outer query during resolution. The subquery reads
-/// that aggregate back from the register the outer query finalizes it into.
+/// True when `subquery`, or a query inside it, reads an aggregate over the columns of `tables`,
+/// which the outer query computes. The subquery reads it back from the register the outer query
+/// finalizes it into. `closer_tables` are the tables of the queries between the two: an aggregate
+/// that also reads one of them, or a table of the subquery, belongs to that query.
 ///
-/// Window functions (an aggregate name with an `OVER` clause) are computed by
-/// the subquery itself, not the outer query, so they are not counted here even
-/// though they also do not appear in `aggregates`.
-fn subquery_reads_outer_aggregate(subquery: &NonFromClauseSubquery) -> bool {
+/// Window functions (an aggregate name with an `OVER` clause) are computed by the subquery itself,
+/// so they are not counted.
+fn subquery_reads_outer_aggregate(
+    subquery: &NonFromClauseSubquery,
+    tables: &[TableInternalId],
+    closer_tables: &[TableInternalId],
+) -> bool {
     let SubqueryState::Unevaluated { plan: Some(plan) } = &subquery.state else {
         return false;
     };
-    let Plan::Select(select) = plan.as_ref() else {
-        return false;
-    };
+    plan_reads_outer_aggregate(plan, tables, closer_tables)
+}
+
+fn plan_reads_outer_aggregate(
+    plan: &Plan,
+    tables: &[TableInternalId],
+    closer_tables: &[TableInternalId],
+) -> bool {
+    match plan {
+        Plan::Select(select) => select_reads_outer_aggregate(select, tables, closer_tables),
+        Plan::CompoundSelect {
+            left, right_most, ..
+        } => left
+            .iter()
+            .map(|(select, _)| select)
+            .chain(std::iter::once(right_most.as_ref()))
+            .any(|select| select_reads_outer_aggregate(select, tables, closer_tables)),
+        _ => false,
+    }
+}
+
+fn select_reads_outer_aggregate(
+    select: &SelectPlan,
+    tables: &[TableInternalId],
+    closer_tables: &[TableInternalId],
+) -> bool {
+    let joined_tables = select.table_references.joined_tables();
+    let closer_tables = closer_tables
+        .iter()
+        .copied()
+        .chain(joined_tables.iter().map(|table| table.internal_id))
+        .collect::<Vec<_>>();
     let mut found = false;
-    for rc in &select.result_columns {
-        let _ = walk_expr(&rc.expr, &mut |e: &ast::Expr| -> Result<WalkControl> {
-            if let ast::Expr::FunctionCall {
-                name,
-                args,
-                filter_over,
-                ..
-            } = e
+    let exprs = select
+        .result_columns
+        .iter()
+        .map(|column| &column.expr)
+        .chain(select.where_clause.iter().map(|term| &term.expr));
+    for expr in exprs {
+        let _ = walk_expr(expr, &mut |e: &ast::Expr| -> Result<WalkControl> {
+            if is_aggregate_call(e)
+                && !is_window_call(e)
+                && expr_reads_table(e, tables)
+                && !expr_reads_table(e, &closer_tables)
+                && !select.aggregates.iter().any(|a| a.original_expr == *e)
             {
-                let is_plain_aggregate = filter_over.over_clause.is_none()
-                    && matches!(
-                        crate::function::Func::resolve_function(name.as_str(), args.len()),
-                        Ok(Some(crate::function::Func::Agg(_)))
-                    );
-                if is_plain_aggregate && !select.aggregates.iter().any(|a| a.original_expr == *e) {
-                    found = true;
-                    return Ok(WalkControl::SkipChildren);
-                }
+                found = true;
+                return Ok(WalkControl::SkipChildren);
             }
             Ok(WalkControl::Continue)
         });
-        if found {
-            break;
-        }
     }
     found
+        || select
+            .non_from_clause_subqueries
+            .iter()
+            .any(|nested| subquery_reads_outer_aggregate(nested, tables, &closer_tables))
+        || joined_tables.iter().any(|table| match &table.table {
+            Table::FromClauseSubquery(from) => {
+                plan_reads_outer_aggregate(&from.plan, tables, &closer_tables)
+            }
+            _ => false,
+        })
+}
+
+fn expr_reads_table(expr: &ast::Expr, tables: &[TableInternalId]) -> bool {
+    let mut found = false;
+    let _ = walk_expr(expr, &mut |e: &ast::Expr| -> Result<WalkControl> {
+        if let ast::Expr::Column { table, .. } | ast::Expr::RowId { table, .. } = e {
+            found |= tables.contains(table);
+        }
+        Ok(WalkControl::Continue)
+    });
+    found
+}
+
+fn is_window_call(expr: &ast::Expr) -> bool {
+    matches!(
+        expr,
+        ast::Expr::FunctionCall { filter_over, .. } | ast::Expr::FunctionCallStar { filter_over, .. }
+            if filter_over.over_clause.is_some()
+    )
 }

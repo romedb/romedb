@@ -58,12 +58,13 @@ pub fn emit_ungrouped_aggregation<'a>(
         );
     }
     t_ctx.resolver.enable_expr_to_reg_cache();
-    let kept_columns = t_ctx
+    let kept_values = t_ctx
         .columns_after_aggregation
         .iter()
         .map(|(column, _)| column.clone())
+        .chain(plan.aggregates_of_columns())
         .collect::<Vec<_>>();
-    t_ctx.resolver.keep_columns_of_group(&kept_columns);
+    t_ctx.resolver.keep_values_of_group(&kept_values);
 
     // Subqueries that read an aggregate this query computes need the
     // aggregate's finalized register, so they must be emitted now — after

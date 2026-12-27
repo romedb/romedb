@@ -7,7 +7,7 @@ use super::{
     plan::{
         Aggregate, ColumnMask, ColumnUsedMask, Distinctness, EvalAt, IterationDirection, JoinInfo,
         JoinOrderMember, JoinType as PlanJoinType, JoinedTable, Operation, OuterQueryReference,
-        Plan, QueryDestination, ResultSetColumn, Scan, TableReferences, WhereTerm,
+        Plan, QueryDestination, ResultSetColumn, Scan, SelectNames, TableReferences, WhereTerm,
     },
     select::{prepare_select_plan, prepare_select_plan_from_arms},
 };
@@ -1310,6 +1310,7 @@ fn plan_cte(
                 cte_definition_only: true,
                 rowid_referenced: false,
                 scope_depth: 0,
+                select_names: SelectNames::default(),
             });
         }
         Ok(outer_query_refs)
@@ -1508,6 +1509,7 @@ fn prepare_recursive_cte_plan(
         cte_definition_only: false,
         rowid_referenced: false,
         scope_depth: 0,
+        select_names: SelectNames::default(),
     });
 
     let recursive_query = prepare_select_plan_from_arms(
@@ -1641,6 +1643,7 @@ pub fn plan_ctes_as_outer_refs(
             cte_definition_only: true,
             rowid_referenced: false,
             scope_depth: 0,
+            select_names: SelectNames::default(),
         });
     }
 
@@ -1707,6 +1710,7 @@ fn parse_from_clause_table(
                     cte_definition_only: false,
                     rowid_referenced: false,
                     scope_depth: 0,
+                    select_names: SelectNames::default(),
                 });
             }
 
@@ -2241,6 +2245,7 @@ pub fn parse_from(
                     cte_definition_only: true,
                     rowid_referenced: false,
                     scope_depth: 0,
+                    select_names: SelectNames::default(),
                 });
             }
         }

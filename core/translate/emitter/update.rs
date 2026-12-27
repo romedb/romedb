@@ -39,7 +39,7 @@ use crate::{
         plan::{
             EvalAt, IterationDirection, JoinOrderMember, JoinedTable, NonFromClauseSubquery,
             Operation, OuterQueryReference, QueryDestination, ResultSetColumn, Scan, Search,
-            SubqueryEvalPhase, TableReferences, UpdatePlan, UpdateSetClause,
+            SelectNames, SubqueryEvalPhase, TableReferences, UpdatePlan, UpdateSetClause,
         },
         planner::ROWID_STRS,
         subquery::{emit_non_from_clause_subqueries_for_eval_at, emit_non_from_clause_subquery},
@@ -195,6 +195,7 @@ pub fn emit_program_for_update(
             cte_definition_only: false,
             rowid_referenced: false,
             scope_depth: 0,
+            select_names: SelectNames::default(),
         });
         // CTEs are also visible during the write phase, so add them here.
         for outer_ref in plan.from_tables.outer_query_refs() {

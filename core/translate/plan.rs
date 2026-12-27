@@ -867,6 +867,20 @@ impl SelectPlan {
             )
     }
 
+    /// Aggregates that read a column. A nested query can have its own `count(*)`, which looks the
+    /// same as the outer one, so an aggregate without a column does not tell which query it is from.
+    pub fn aggregates_of_columns(&self) -> impl Iterator<Item = ast::Expr> + '_ {
+        self.aggregates
+            .iter()
+            .filter(|aggregate| {
+                aggregate
+                    .args
+                    .iter()
+                    .any(crate::translate::expr::expr_reads_a_column)
+            })
+            .map(|aggregate| aggregate.original_expr.clone())
+    }
+
     pub fn has_aggregates_without_group_keys(&self) -> bool {
         !self.aggregates.is_empty()
             && self
@@ -1418,7 +1432,13 @@ pub struct OuterQueryReference {
     /// 1 = grandparent scope, etc. Used to avoid false "ambiguous column"
     /// errors when the same column name exists at different nesting depths.
     pub scope_depth: usize,
+    /// Names from the select list of the scope that this table belongs to. A subquery in
+    /// `HAVING` or `ORDER BY` can use them where no column of that scope has the name.
+    pub select_names: SelectNames,
 }
+
+/// Names from a select list, such as `m` in `SELECT max(a) AS m`, with their expressions.
+pub type SelectNames = Arc<Vec<(String, ast::Expr)>>;
 
 impl OuterQueryReference {
     /// Returns the columns of the table that this outer query reference refers to.

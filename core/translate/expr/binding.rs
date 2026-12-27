@@ -231,6 +231,27 @@ pub fn bind_and_rewrite_expr<'a>(
                         }
                     }
 
+                    if match_result.is_none_or(|(table_id, ..)| {
+                        joined_tables.iter().all(|t| t.internal_id != table_id)
+                    }) {
+                        let column_depth = match_result.and_then(|(table_id, ..)| {
+                            referenced_tables
+                                .outer_query_refs()
+                                .iter()
+                                .find(|t| t.internal_id == table_id)
+                                .map(|t| t.scope_depth)
+                        });
+                        if let Some(select_expr) = find_select_name(
+                            referenced_tables.outer_query_refs(),
+                            &normalized_id,
+                            column_depth,
+                        ) {
+                            mark_outer_columns_used(&select_expr, referenced_tables)?;
+                            *expr = select_expr;
+                            return Ok(WalkControl::SkipChildren);
+                        }
+                    }
+
                     if let Some((table_id, col_idx, is_rowid_alias)) = match_result {
                         *expr = Expr::Column {
                             database: None, // TODO: support different databases
@@ -1092,4 +1113,46 @@ pub(super) fn validate_custom_type_function_call(
         _ => {}
     }
     Ok(())
+}
+
+/// The expression that an enclosing query's select list gives to `name`, from the nearest query
+/// that has it. A column of the same or a nearer query wins.
+fn find_select_name(
+    outer_query_refs: &[OuterQueryReference],
+    name: &str,
+    column_depth: Option<usize>,
+) -> Option<ast::Expr> {
+    outer_query_refs
+        .iter()
+        .filter(|outer| column_depth.is_none_or(|depth| outer.scope_depth < depth))
+        .filter_map(|outer| {
+            let (_, expr) = outer
+                .select_names
+                .iter()
+                .find(|(alias, _)| alias.eq_ignore_ascii_case(name))?;
+            Some((outer.scope_depth, expr))
+        })
+        .min_by_key(|(depth, _)| *depth)
+        .map(|(_, expr)| expr.clone())
+}
+
+fn mark_outer_columns_used(expr: &ast::Expr, tables: &mut TableReferences) -> Result<()> {
+    walk_expr(expr, &mut |e: &ast::Expr| -> Result<WalkControl> {
+        match e {
+            Expr::Column { table, column, .. } => tables.mark_column_used(*table, *column),
+            Expr::RowId { table, .. } => tables.mark_rowid_referenced(*table),
+            _ => {}
+        }
+        Ok(WalkControl::Continue)
+    })?;
+    Ok(())
+}
+
+pub fn expr_reads_a_column(expr: &ast::Expr) -> bool {
+    let mut found = false;
+    let _ = walk_expr(expr, &mut |e: &ast::Expr| -> Result<WalkControl> {
+        found |= matches!(e, Expr::Column { .. } | Expr::RowId { .. });
+        Ok(WalkControl::Continue)
+    });
+    found
 }
