@@ -915,10 +915,12 @@ test('AbortSignal batches retain completed reports and stop before later stateme
 test('AbortSignal transfers preserve atomic imports and return complete exports on retry', async () => {
   const { AsyncDatabase } = require('./index.cjs');
   const { getEventListeners } = require('node:events');
+  // Enough documents that a fast machine is still importing when the signal aborts.
+  const count = 5000;
   const source = new Database();
   try {
     source.execute('CREATE TABLE docs');
-    source.execute('INSERT INTO docs(n) VALUES ' + Array.from({length:1000},(_,i)=>`(${i})`).join(','));
+    source.execute('INSERT INTO docs(n) VALUES ' + Array.from({length:count},(_,i)=>`(${i})`).join(','));
     for (const format of ['json','ndjson']) {
       const payload = source.exportDocuments('docs',format);
       const db = await AsyncDatabase.open();
@@ -927,7 +929,7 @@ test('AbortSignal transfers preserve atomic imports and return complete exports 
         await db.execute('CREATE TABLE docs');
         await db.execute('CREATE UNIQUE INDEX docs_n ON docs(n)');
         await db.execute('BEGIN');
-        await db.execute('INSERT INTO docs {id:docs:prior,n:1000}');
+        await db.execute('INSERT INTO docs {id:docs:prior,n:' + count + '}');
         const controller = new AbortController();
         const importing = db.importDocuments('docs',payload,format,{signal:controller.signal});
         const following = db.exactlyOne('SELECT n FROM docs WHERE id=docs:prior');
@@ -937,7 +939,7 @@ test('AbortSignal transfers preserve atomic imports and return complete exports 
         assert.equal(cancelled.status,'rejected');
         assert.equal(cancelled.reason.code,'RDB_CANCELLED',cancelled.reason.message);
         assert.equal(cancelled.reason.transaction.after,'active');
-        assert.deepEqual(read.value,[1000n]);
+        assert.deepEqual(read.value,[BigInt(count)]);
         assert.equal((await db.checkCollectionIntegrity('docs')).documents,1n);
         assert.equal(getEventListeners(controller.signal,'abort').length,0);
         const before = new AbortController(); before.abort();
@@ -945,7 +947,7 @@ test('AbortSignal transfers preserve atomic imports and return complete exports 
         await assert.rejects(db.exportDocuments('docs',format,{signal:before.signal}),e=>e.code==='RDB_CANCELLED');
         const fresh = new AbortController();
         const imported = await db.importDocuments('docs',payload,format,{signal:fresh.signal});
-        assert.equal(imported.imported,1000);
+        assert.equal(imported.imported,count);
         assert.equal(getEventListeners(fresh.signal,'abort').length,0);
         const exporting = new AbortController();
         const output = db.exportDocuments('docs',format,{signal:exporting.signal});
@@ -956,7 +958,7 @@ test('AbortSignal transfers preserve atomic imports and return complete exports 
         assert.equal(getEventListeners(exporting.signal,'abort').length,0);
         const complete = await db.exportDocuments('docs',format,{signal:fresh.signal});
         assert.equal(complete,await db.exportDocuments('docs',format));
-        assert.equal((await db.checkCollectionIntegrity('docs')).documents,1001n);
+        assert.equal((await db.checkCollectionIntegrity('docs')).documents,BigInt(count + 1));
         fresh.abort();
         await db.execute('ROLLBACK');
         assert.deepEqual(await db.exactlyOne('SELECT count(*) FROM docs'),[0n]);
