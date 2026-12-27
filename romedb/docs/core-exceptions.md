@@ -7,6 +7,17 @@ below tracks upstream replacement candidates; no patch is removed from the
 existing pinned engine merely because a newer upstream revision contains a fix.
 No automatic removal or periodic monitoring is configured.
 
+## Columns of a missing row can be NULL in an index search (2026-12-27)
+
+An index search such as `n.x > t.id` leaves out its NULL check when the value cannot be NULL. The
+engine decided that from the column alone: a primary key or `NOT NULL`. After a `LEFT JOIN`
+without a match, or in a subquery of a query without rows, those columns are NULL too, and the
+search then returned every row. `TableReferences::row_is_always_present` in
+`core/translate/plan.rs` now has to be true as well.
+
+Keep this exception until upstream checks the join in `is_nonnull`. The regressions are in
+`sqlite/conformance/sqlite-sqltests/subquery/missing-outer-row.sqltest`.
+
 ## Columns beside one min() or max() come from its row (2026-12-27)
 
 SQLite documents that a column outside aggregates takes its value from the row with the smallest
@@ -20,9 +31,16 @@ Without `GROUP BY`, `HAVING` read its columns after the last row, where they are
 columns, and the ones that subqueries read there, are now kept in
 `TranslateCtx::columns_after_aggregation`.
 
+A correlated subquery that is a result column of its own ran once per row, so it never ran when no
+rows matched and gave NULL instead of its own value, such as 0 for `count(*)`. As `x IN (SELECT
+...)` it read a cursor that was never opened and panicked, which stopped apps with `openEmbedded`. It now runs once,
+after the last row, with the kept columns (`assign_select_subquery_eval_phases` in
+`core/translate/subquery.rs`).
+
 Keep this exception until upstream returns the same values as SQLite. The regressions are in
 `sqlite/conformance/sqlite-sqltests/groupby/columns-from-min-max-row.sqltest` and
-`having-without-group-subquery.sqltest` in the same folder.
+`having-without-group-subquery.sqltest` in the same folder, and in
+`sqlite/conformance/sqlite-sqltests/subquery/beside-aggregate-without-rows.sqltest`.
 
 ## UNION, INTERSECT and EXCEPT as one value and in EXISTS (2026-12-27)
 

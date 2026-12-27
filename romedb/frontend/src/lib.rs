@@ -60,6 +60,7 @@ mod migration;
 pub use migration::{Migration, MigrationReport};
 mod mutation;
 mod omit;
+mod outer_columns;
 mod patch;
 mod path;
 mod profile;

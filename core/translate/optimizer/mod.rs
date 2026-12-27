@@ -3540,6 +3540,9 @@ impl Optimizable for ast::Expr {
                 is_rowid_alias,
                 ..
             } => {
+                if !tables.row_is_always_present(*table) {
+                    return false;
+                }
                 if *is_rowid_alias {
                     return true;
                 }
@@ -3553,7 +3556,7 @@ impl Optimizable for ast::Expr {
                 // Other PRIMARY KEY types (e.g., TEXT PRIMARY KEY) can contain NULL.
                 column.is_rowid_alias() || column.notnull()
             }
-            Expr::RowId { .. } => true,
+            Expr::RowId { table, .. } => tables.row_is_always_present(*table),
             Expr::InList { lhs, rhs, .. } => {
                 lhs.is_nonnull(tables)
                     && (rhs.is_empty() || rhs.iter().all(|v| v.is_nonnull(tables)))
