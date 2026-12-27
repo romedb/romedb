@@ -98,6 +98,9 @@ pub trait DurableStorage: Send + Sync + Debug {
     /// A negative value disables automatic checkpointing.
     fn set_checkpoint_threshold(&self, threshold: i64);
     fn checkpoint_threshold(&self) -> i64;
+    /// Write zeros after the last frame, so that most commits do not change the file size.
+    /// Storage whose readers use the file size as the end of the log ignores this.
+    fn set_log_writes_zeros_ahead(&self, _enabled: bool) {}
     fn advance_logical_log_offset_after_success(&self, bytes: u64) -> Result<()>;
     #[aristo::intent(
         "the pending running-CRC slot is cleared by the storage abort path after an abandoned deferred-offset write",
@@ -267,6 +270,10 @@ impl DurableStorage for Storage {
 
     fn checkpoint_threshold(&self) -> i64 {
         self.checkpoint_threshold.load(Ordering::Relaxed)
+    }
+
+    fn set_log_writes_zeros_ahead(&self, enabled: bool) {
+        self.logical_log.write().set_writes_zeros_ahead(enabled);
     }
 
     fn advance_logical_log_offset_after_success(&self, bytes: u64) -> Result<()> {

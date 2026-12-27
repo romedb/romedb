@@ -141,6 +141,10 @@
 //! - sets clock to `max(persistent_tx_ts_max, max_replayed_commit_ts) + 1`;
 //! - restores writer offset to `last_valid_offset` so torn-tail bytes are overwritten.
 //!
+//! With `Connection::set_mvcc_log_writes_zeros_ahead`, the file has zeros after its last frame.
+//! Zeros are not a frame, so recovery stops there as at a torn tail. Do not use the file size
+//! as the end of such a log.
+//!
 //! ## Durability and checkpoint ordering
 //!
 //! Commit durability:
@@ -577,6 +581,9 @@ fn derive_initial_crc(salt: u64) -> u32 {
     crc32c::crc32c(&salt.to_le_bytes())
 }
 
+const MIN_ZEROS_AHEAD: u64 = 64 * 1024;
+const MAX_ZEROS_AHEAD: u64 = 1024 * 1024;
+
 #[cfg_attr(feature = "aristo-instr", derive(aristo::instrument::Inspect))]
 pub struct LogicalLog {
     pub file: Arc<dyn File>,
@@ -599,6 +606,10 @@ pub struct LogicalLog {
     /// tests may override via `new_with_encrypted_payload_chunk_size_for_test`.
     encrypted_payload_chunk_size: usize,
     max_appended_commit_ts: u64,
+    writes_zeros_ahead: bool,
+    /// The file has zeros or frames up to here. A frame that ends before it does not change
+    /// the file size, so its sync does not write the size too.
+    zeros_end: u64,
 }
 
 #[cfg(feature = "aristo-instr")]
@@ -630,6 +641,8 @@ impl LogicalLog {
             encryption_ctx,
             encrypted_payload_chunk_size,
             max_appended_commit_ts: 0,
+            writes_zeros_ahead: false,
+            zeros_end: 0,
         }
     }
 
@@ -649,6 +662,10 @@ impl LogicalLog {
         encrypted_payload_chunk_size: usize,
     ) -> Self {
         Self::new_internal(file, io, encryption_ctx, encrypted_payload_chunk_size)
+    }
+
+    pub(crate) fn set_writes_zeros_ahead(&mut self, enabled: bool) {
+        self.writes_zeros_ahead = enabled;
     }
 
     pub(crate) fn set_header(&mut self, header: LogHeader) {
@@ -876,17 +893,26 @@ impl LogicalLog {
         // disk: a single pwrite, no shift.
         let buffer = Arc::new(Buffer::new_shared_data(shared));
         let buffer_len = buffer.len();
+        let zeros_len = self.zeros_to_write_after(buffer_len as u64);
+        let write_len = buffer_len + zeros_len;
         let c = Completion::new_write(move |res: Result<i32, CompletionError>| {
             let Ok(bytes_written) = res else {
                 return;
             };
             turso_assert!(
-                bytes_written == buffer_len as i32,
-                "wrote({bytes_written}) != expected({buffer_len})"
+                bytes_written == write_len as i32,
+                "wrote({bytes_written}) != expected({write_len})"
             );
         });
 
-        let c = self.file.pwrite(self.offset, buffer, c)?;
+        let c = if zeros_len == 0 {
+            self.file.pwrite(self.offset, buffer, c)?
+        } else {
+            let zeros = Arc::new(Buffer::new(vec![0; zeros_len]));
+            let c = self.file.pwritev(self.offset, vec![buffer, zeros], c)?;
+            self.zeros_end = self.offset + write_len as u64;
+            c
+        };
         if advance_offset_immediately {
             self.offset += buffer_len as u64;
             self.running_crc = crc;
@@ -894,6 +920,14 @@ impl LogicalLog {
             self.pending_running_crc = Some(crc);
         }
         Ok((c, buffer_len as u64))
+    }
+
+    fn zeros_to_write_after(&self, frame_len: u64) -> usize {
+        let frame_end = self.offset + frame_len;
+        if !self.writes_zeros_ahead || frame_len > MIN_ZEROS_AHEAD || frame_end <= self.zeros_end {
+            return 0;
+        }
+        frame_end.clamp(MIN_ZEROS_AHEAD, MAX_ZEROS_AHEAD) as usize
     }
 
     /// Writes a transaction to the log and immediately advances the writer offset.
@@ -978,6 +1012,7 @@ impl LogicalLog {
     /// running CRC from a value staged for a write that never confirmed.
     pub fn discard_pending_write(&mut self) {
         self.pending_running_crc = None;
+        self.zeros_end = 0;
     }
 
     pub fn sync(&mut self, sync_type: FileSyncType) -> Result<Completion> {
@@ -1063,6 +1098,7 @@ impl LogicalLog {
         });
         let c = self.file.truncate(0, completion)?;
         self.offset = 0;
+        self.zeros_end = 0;
         self.max_appended_commit_ts = 0;
         Ok(c)
     }
@@ -1112,6 +1148,7 @@ impl LogicalLog {
         group.add(&c);
         let _truncate_c = self.file.truncate(LOG_HDR_SIZE as u64, c)?;
         self.offset = 0;
+        self.zeros_end = 0;
         Ok(group.build())
     }
 
@@ -3825,8 +3862,8 @@ mod tests {
         HeaderReadResult, LogHeader, LogSerializer, LogTxFrameInfo, LogicalLog, ParseResult,
         ParsedOp, StreamingLogicalLogReader, ENCRYPTED_CHUNK_AAD_SIZE,
         ENCRYPTED_PAYLOAD_CHUNK_SIZE, END_MAGIC, EXT_FRAME_MAGIC, FRAME_MAGIC, LOG_HDR_CRC_START,
-        LOG_HDR_RESERVED_START, LOG_HDR_SIZE, LOG_VERSION, LOG_VERSION_V2, TX_EXT_HEADER_SIZE,
-        TX_HEADER_SIZE, TX_HEADER_SIZE_V2, TX_TRAILER_SIZE,
+        LOG_HDR_RESERVED_START, LOG_HDR_SIZE, LOG_VERSION, LOG_VERSION_V2, MIN_ZEROS_AHEAD,
+        TX_EXT_HEADER_SIZE, TX_HEADER_SIZE, TX_HEADER_SIZE_V2, TX_TRAILER_SIZE,
     };
     #[cfg(feature = "conn_raw_api")]
     use super::{EXTENSION_RECORD_HEADER_SIZE, EXTENSION_TYPE_PORTABLE_CHANGES, OP_UPSERT_TABLE};
@@ -4813,6 +4850,117 @@ mod tests {
                 }
             }
             assert_eq!(seen, 1, "should apply only the first transaction");
+        }
+    }
+
+    fn append_row(log: &mut LogicalLog, io: &Arc<dyn crate::IO>, commit_ts: u64, text: &str) {
+        let mut tx =
+            crate::mvcc::database::LogRecord::new(commit_ts, crate::alloc::DynAllocator::default())
+                .unwrap();
+        tx.push_row_version_for_test(&crate::mvcc::database::RowVersion {
+            id: commit_ts,
+            begin: crate::mvcc::database::PackedTs::pack(Some(
+                crate::mvcc::database::TxTimestampOrID::Timestamp(commit_ts),
+            )),
+            end: crate::mvcc::database::PackedTs::pack(None),
+            row: generate_simple_string_row((-2).into(), commit_ts as i64, text),
+            btree_resident: false,
+            materialized_at: crate::mvcc::database::WalPos::ORIGIN,
+        });
+        let c = log.log_tx(tx).unwrap();
+        io.wait_for_completion(c).unwrap();
+    }
+
+    fn recovered_commits(
+        file: &Arc<dyn crate::File>,
+        io: &Arc<dyn crate::IO>,
+    ) -> (Vec<u64>, u64, u32) {
+        let mut reader = StreamingLogicalLogReader::new(file.clone(), None);
+        reader.read_header(io).unwrap();
+        let mut commits = Vec::new();
+        while let Some(frame) = reader.next_frame_blocking(io).unwrap() {
+            for op in frame {
+                match op {
+                    ParsedOp::UpsertTable { commit_ts, .. } => commits.push(commit_ts),
+                    other => panic!("unexpected op: {other:?}"),
+                }
+            }
+        }
+        (
+            commits,
+            reader.last_valid_offset() as u64,
+            reader.running_crc(),
+        )
+    }
+
+    #[test]
+    fn zeros_ahead_keep_the_file_size_and_recovery_stops_at_them() {
+        let io: Arc<dyn crate::IO> = Arc::new(MemoryIO::new());
+        let file = io
+            .open_file("zeros.db-log", OpenFlags::Create, false)
+            .unwrap();
+        let mut log = LogicalLog::new(file.clone(), io.clone(), None);
+        log.set_writes_zeros_ahead(true);
+        append_row(&mut log, &io, 1, "first");
+        let size = file.size().unwrap();
+        assert!(size >= log.offset + MIN_ZEROS_AHEAD);
+        for commit_ts in 2..=50 {
+            append_row(&mut log, &io, commit_ts, "next");
+        }
+        assert_eq!(file.size().unwrap(), size);
+        let (commits, end, crc) = recovered_commits(&file, &io);
+        assert_eq!(commits, (1..=50).collect::<Vec<_>>());
+        assert_eq!((end, crc), (log.offset, log.running_crc));
+
+        let mut reopened = LogicalLog::new(file.clone(), io.clone(), None);
+        reopened.set_header(log.header().unwrap().clone());
+        reopened.offset = end;
+        reopened.running_crc = crc;
+        append_row(&mut reopened, &io, 51, "after recovery");
+        assert_eq!(recovered_commits(&file, &io).0.last(), Some(&51));
+
+        let c = log.truncate(u64::MAX).unwrap().0;
+        io.wait_for_completion(c).unwrap();
+        assert_eq!(file.size().unwrap(), 0);
+        append_row(&mut log, &io, 60, "after a checkpoint");
+        assert!(file.size().unwrap() >= MIN_ZEROS_AHEAD);
+        assert_eq!(recovered_commits(&file, &io).0, vec![60]);
+    }
+
+    #[test]
+    fn a_part_of_a_frame_before_zeros_is_not_recovered() {
+        let io: Arc<dyn crate::IO> = Arc::new(MemoryIO::new());
+        let file = io
+            .open_file("torn.db-log", OpenFlags::Create, false)
+            .unwrap();
+        let mut log = LogicalLog::new(file.clone(), io.clone(), None);
+        log.set_writes_zeros_ahead(true);
+        append_row(&mut log, &io, 1, "kept");
+        let start = log.offset;
+        append_row(&mut log, &io, 2, "torn");
+        for cut in (start..log.offset).rev() {
+            let zero = Arc::new(Buffer::new(vec![0]));
+            let c = file
+                .pwrite(cut, zero, Completion::new_write(|_| {}))
+                .unwrap();
+            io.wait_for_completion(c).unwrap();
+            let (commits, end, _) = recovered_commits(&file, &io);
+            assert_eq!((commits, end), (vec![1], start), "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn large_frames_and_default_logs_get_no_zeros() {
+        let io: Arc<dyn crate::IO> = Arc::new(MemoryIO::new());
+        for (name, enabled, text) in [
+            ("large.db-log", true, "x".repeat(MIN_ZEROS_AHEAD as usize)),
+            ("default.db-log", false, "small".to_string()),
+        ] {
+            let file = io.open_file(name, OpenFlags::Create, false).unwrap();
+            let mut log = LogicalLog::new(file.clone(), io.clone(), None);
+            log.set_writes_zeros_ahead(enabled);
+            append_row(&mut log, &io, 1, &text);
+            assert_eq!(file.size().unwrap(), log.offset, "{name}");
         }
     }
 

@@ -332,6 +332,7 @@ impl Database {
             return Err(Error::Unsupported(WAL_REFUSAL.into()));
         }
         drop(statement);
+        conn.set_mvcc_log_writes_zeros_ahead(true)?;
         drop(conn);
         Self::initialize(engine, false)
     }
@@ -351,6 +352,10 @@ impl Database {
         database
             .connect()?
             .execute("PRAGMA journal_mode=mvcc", &Parameters::new())?;
+        database
+            .engine
+            .connect()?
+            .set_mvcc_log_writes_zeros_ahead(true)?;
         Ok(database)
     }
     /// Open with caller-provided storage and ordinary automatic WAL management.
