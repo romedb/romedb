@@ -85,6 +85,54 @@ fn from_subqueries_read_outer_values_of_collections() {
 }
 
 #[test]
+fn union_queries_in_exists_read_the_outer_query_in_nested_subqueries() {
+    let (_database, connection) = setup();
+    for (sql, expected) in [
+        (
+            "SELECT id FROM t WHERE EXISTS(SELECT o.x FROM o WHERE o.x IN (SELECT e.x FROM o e WHERE e.x>t.id) UNION SELECT y FROM o WHERE x=t.id) ORDER BY id",
+            &[1, 2][..],
+        ),
+        (
+            "SELECT id FROM t WHERE NOT EXISTS(SELECT y FROM o WHERE x=t.id UNION ALL SELECT o.x FROM o WHERE o.x IN (SELECT e.x FROM o e WHERE e.x>t.id)) ORDER BY id",
+            &[9],
+        ),
+        (
+            "SELECT id FROM t WHERE EXISTS(SELECT 1 FROM (SELECT x FROM o WHERE x IN (SELECT e.x FROM o e WHERE e.x>t.id) UNION SELECT y FROM o WHERE x=t.id) AS d) ORDER BY id",
+            &[1, 2],
+        ),
+        (
+            "SELECT p.n FROM posts p WHERE EXISTS(SELECT o.x FROM o WHERE o.x IN (SELECT e.x FROM o e WHERE e.x>p.n) UNION SELECT y FROM o WHERE x=p.n) ORDER BY p.n",
+            &[1],
+        ),
+        (
+            "SELECT p.n FROM posts p WHERE EXISTS(SELECT c.x FROM notes c WHERE c.x IN (SELECT e.x FROM notes e WHERE e.x>p.n) UNION SELECT y FROM o WHERE x=p.n) ORDER BY p.n",
+            &[1],
+        ),
+    ] {
+        let expected = expected.iter().map(|id| vec![Value::Integer(*id)]);
+        assert_eq!(run(&connection, sql), expected.collect::<Vec<_>>(), "{sql}");
+    }
+}
+
+#[test]
+fn nested_memberships_in_union_queries_keep_the_collation_of_their_column() {
+    let (_database, connection) = setup();
+    for sql in [
+        "CREATE TABLE words(word TEXT COLLATE NOCASE, n INTEGER)",
+        "INSERT INTO words VALUES('Ann',1),('bob',9)",
+    ] {
+        run(&connection, sql);
+    }
+    for outer in ["t p WHERE p.id", "posts p WHERE p.n"] {
+        let column = outer.rsplit('.').next().unwrap();
+        let sql = format!(
+            "SELECT count(*) FROM {outer}=1 AND EXISTS(SELECT 1 WHERE ('ANN'||'') IN (SELECT w.word FROM words w WHERE w.n=p.{column}) UNION SELECT y FROM o WHERE x=p.{column}+100)"
+        );
+        assert_eq!(run(&connection, &sql), integers(&[&[Some(1)]]), "{sql}");
+    }
+}
+
+#[test]
 fn from_subqueries_read_outer_columns_in_writes() {
     let (_database, connection) = setup();
     run(

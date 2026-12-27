@@ -1,5 +1,7 @@
 //! Logical collection SELECT lowering into the pinned SQLite AST.
-use crate::outer_columns::{from_subqueries_as_with_queries, is_unknown_name, Move};
+use crate::outer_columns::{
+    from_subqueries_as_with_queries, is_unknown_name, replace_columns_with_null, Move,
+};
 use crate::{quote, Collection, Connection, Error, Parameters, QueryResult, Result, Value};
 use turso_parser::{ast::*, parser::Parser};
 
@@ -655,6 +657,15 @@ fn native_correlated_body(
                         )
                     });
                 }
+            }
+            if matches!(expr, Expr::FunctionCall { name, .. }
+                if matches!(name.as_str(), "__romedb_value" | "__romedb_correlated_value"))
+            {
+                correlated = true;
+                if metadata {
+                    *expr = Expr::Literal(Literal::Null);
+                }
+                return Ok(turso_core::WalkControl::SkipChildren);
             }
             if let Some(alias) = qualifier(expr) {
                 if !local.contains(&alias.to_ascii_lowercase())
@@ -6975,7 +6986,8 @@ impl Connection {
                         probe = wrapped;
                     }
                 }
-                let statement = self.prepare(Cmd::Stmt(Stmt::Select(probe)).to_string())?;
+                let (statement, reads_outer_table) = self.prepare_without_outer_tables(probe)?;
+                let correlated = correlated || reads_outer_table;
                 let program = statement.get_program();
                 if let Some(column) = program.result_columns.first() {
                     let mut value = column.expr.clone();
@@ -7996,6 +8008,33 @@ impl Connection {
         Ok(Some(result))
     }
 
+    fn prepare_without_outer_tables(
+        &self,
+        mut select: Select,
+    ) -> Result<(turso_core::Statement, bool)> {
+        let mut reads_outer_table = false;
+        loop {
+            let error = match self.prepare(select.to_string()) {
+                Ok(statement) => return Ok((statement, reads_outer_table)),
+                Err(error) => error,
+            };
+            let message = error.to_string();
+            let table = message.split_once("no such table: ").map(|(_, table)| {
+                table
+                    .trim()
+                    .trim_matches(['"', '`', '[', ']'])
+                    .to_ascii_lowercase()
+            });
+            let replaced = match table {
+                Some(table) => replace_columns_with_null(&mut select, &table)?,
+                None => false,
+            };
+            if !replaced {
+                return Err(error.into());
+            }
+            reads_outer_table = true;
+        }
+    }
     fn lower_compound(
         &self,
         select: &Select,
