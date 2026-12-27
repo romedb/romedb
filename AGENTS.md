@@ -250,7 +250,12 @@ estimate passes the limit stops with an interrupt before COMMIT, like the mutati
 Keep it until upstream can limit the log size of a transaction before its commit; the
 register has the regressions.
 
-Newest patches (2026-12-27): **columns beside one min() or max() come from its row**
+Newest patches (2026-12-27, second set): **columns of a missing row can be NULL in an index search**
+(`row_is_always_present` in `core/translate/plan.rs`) and **subqueries beside an aggregate run once,
+after the last row** (`assign_select_subquery_eval_phases` in `core/translate/subquery.rs`). The
+register has the reasons and the regressions.
+
+Newer patches (2026-12-27): **columns beside one min() or max() come from its row**
 (`ColumnSourceRow` in `core/translate/aggregation.rs`), **UNION queries as one value and in
 EXISTS** (`get_subquery_parser` in `core/translate/subquery.rs`) and **commits write into space
 that the MVCC log already has** (`zeros_to_write_after` in

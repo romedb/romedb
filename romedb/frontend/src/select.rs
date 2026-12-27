@@ -1,4 +1,5 @@
 //! Logical collection SELECT lowering into the pinned SQLite AST.
+use crate::outer_columns::{from_subqueries_as_with_queries, is_unknown_name, Move};
 use crate::{quote, Collection, Connection, Error, Parameters, QueryResult, Result, Value};
 use turso_parser::{ast::*, parser::Parser};
 
@@ -4900,7 +4901,7 @@ fn analyzer_helper(namespace: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct SelectOptions<'a> {
     // Tuple CTEs need logical preparation even when only their predicates
     // reference outer documents; native metadata probes cannot bind them.
@@ -5862,6 +5863,38 @@ impl Connection {
     }
 
     fn lower_collection_select(
+        &self,
+        sql: &str,
+        expanded: &str,
+        params: &Parameters,
+        options: SelectOptions<'_>,
+    ) -> Result<Option<LoweredSelect>> {
+        let is_whole_statement = !options.nested
+            && !options.expression_subquery
+            && options.outer_scope.is_none()
+            && options.ctes.is_none();
+        if !is_whole_statement {
+            return self.lower_select(sql, expanded, params, options);
+        }
+        // A text that needed no expansion can run on the engine as it is.
+        let lower_rewritten = |rewritten: &str| {
+            let sql = if sql == expanded { rewritten } else { sql };
+            self.lower_select(sql, rewritten, params, options)
+        };
+        if let Some(rewritten) = from_subqueries_as_with_queries(expanded, Move::NamesOuterTable)? {
+            return lower_rewritten(&rewritten);
+        }
+        match self.lower_select(sql, expanded, params, options) {
+            Err(error) if is_unknown_name(&error) => {
+                match from_subqueries_as_with_queries(expanded, Move::All)? {
+                    Some(rewritten) => lower_rewritten(&rewritten).map_err(|_| error),
+                    None => Err(error),
+                }
+            }
+            lowered => lowered,
+        }
+    }
+    fn lower_select(
         &self,
         sql: &str,
         expanded: &str,
