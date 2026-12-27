@@ -133,6 +133,17 @@ impl From<bool> for DoubleQuotedDml {
     }
 }
 
+/// The column name of a `SELECT` around a subquery whose aggregates must not move out of it.
+/// RomeDB writes it when it turns the assignments of an `UPDATE`, which are per row, into a query.
+pub const PER_ROW_COLUMN: &str = "__romedb_per_row";
+
+/// Aggregates that belong to a query and were found in its subqueries.
+struct CollectedAggregates {
+    tables: Vec<TableInternalId>,
+    keeps_aggregates_inside: bool,
+    aggregates: Vec<Aggregate>,
+}
+
 pub struct Resolver<'a> {
     schema: &'a Schema,
     database_schemas: &'a RwLock<HashMap<usize, Arc<Schema>>>,
@@ -175,7 +186,7 @@ pub struct Resolver<'a> {
     /// later. Each query adds an empty list before planning its subqueries and
     /// removes it — folding the collected aggregates into its own aggregate
     /// list — afterwards.
-    enclosing_query_aggregates: RefCell<Vec<(Vec<TableInternalId>, Vec<Aggregate>)>>,
+    enclosing_query_aggregates: RefCell<Vec<CollectedAggregates>>,
     pub enable_custom_types: bool,
     /// Controls whether unresolved double-quoted identifiers fall back to string
     /// literals (SQLite's DQS misfeature) in DML statements.
@@ -556,10 +567,18 @@ impl<'a> Resolver<'a> {
     /// Start collecting aggregates that this query's subqueries find to belong
     /// to this query, before planning those subqueries.
     /// [`Self::take_aggregates_from_subqueries`] retrieves them afterwards.
-    pub(crate) fn begin_collecting_aggregates_from_subqueries(&self, tables: Vec<TableInternalId>) {
+    pub(crate) fn begin_collecting_aggregates_from_subqueries(
+        &self,
+        tables: Vec<TableInternalId>,
+        keeps_aggregates_inside: bool,
+    ) {
         self.enclosing_query_aggregates
             .borrow_mut()
-            .push((tables, Vec::new()));
+            .push(CollectedAggregates {
+                tables,
+                keeps_aggregates_inside,
+                aggregates: Vec::new(),
+            });
     }
 
     /// How many aggregates the subqueries planned so far moved up to this query.
@@ -567,7 +586,7 @@ impl<'a> Resolver<'a> {
         self.enclosing_query_aggregates
             .borrow()
             .last()
-            .map_or(0, |(_, collected)| collected.len())
+            .map_or(0, |query| query.aggregates.len())
     }
 
     /// Stop collecting and return the aggregates this query's subqueries moved
@@ -576,7 +595,7 @@ impl<'a> Resolver<'a> {
         self.enclosing_query_aggregates
             .borrow_mut()
             .pop()
-            .map(|(_, collected)| collected)
+            .map(|query| query.aggregates)
             .unwrap_or_default()
     }
 
@@ -588,18 +607,21 @@ impl<'a> Resolver<'a> {
         agg: Aggregate,
         tables: &[TableInternalId],
     ) -> bool {
-        let mut collecting = self.enclosing_query_aggregates.borrow_mut();
-        let owner = collecting
+        for query in self
+            .enclosing_query_aggregates
+            .borrow_mut()
             .iter_mut()
             .rev()
-            .find(|(own_tables, _)| own_tables.iter().any(|table| tables.contains(table)));
-        match owner {
-            Some((_, collected)) => {
-                collected.push(agg);
-                true
+        {
+            if query.tables.iter().any(|table| tables.contains(table)) {
+                query.aggregates.push(agg);
+                return true;
             }
-            None => false,
+            if query.keeps_aggregates_inside {
+                return false;
+            }
         }
+        false
     }
 
     pub fn cache_expr_reg(

@@ -1279,8 +1279,8 @@ impl Connection {
                 expr.clone()
             };
             // Native UPDATE evaluates assignment aggregates per target row.
-            // The candidate SELECT needs its own scalar scope so 0.8.1's
-            // outer-aggregate lifting cannot collapse the candidate rows.
+            // In a SELECT they would belong to the outer query and give one row,
+            // so the name of this column tells the engine to keep them inside.
             let Cmd::Stmt(Stmt::Select(scalar_scope)) = parsed("SELECT NULL")? else {
                 unreachable!()
             };
@@ -1290,7 +1290,10 @@ impl Connection {
                     let OneSelect::Select { columns, .. } = &mut scalar.body.select else {
                         unreachable!()
                     };
-                    *columns = vec![ResultColumn::Expr(Box::new(value.clone()), None)];
+                    *columns = vec![ResultColumn::Expr(
+                        Box::new(value.clone()),
+                        Some(As::As(Name::exact(turso_core::PER_ROW_COLUMN.into()))),
+                    )];
                     *value = Expr::Subquery(scalar);
                     return Ok(turso_core::WalkControl::SkipChildren);
                 }

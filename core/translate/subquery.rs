@@ -2402,19 +2402,37 @@ fn subquery_reads_outer_aggregate(
     let SubqueryState::Unevaluated { plan: Some(plan) } = &subquery.state else {
         return false;
     };
-    let Plan::Select(select) = plan.as_ref() else {
-        return false;
-    };
+    plan_reads_outer_aggregate(plan, tables, closer_tables)
+}
+
+fn plan_reads_outer_aggregate(
+    plan: &Plan,
+    tables: &[TableInternalId],
+    closer_tables: &[TableInternalId],
+) -> bool {
+    match plan {
+        Plan::Select(select) => select_reads_outer_aggregate(select, tables, closer_tables),
+        Plan::CompoundSelect {
+            left, right_most, ..
+        } => left
+            .iter()
+            .map(|(select, _)| select)
+            .chain(std::iter::once(right_most.as_ref()))
+            .any(|select| select_reads_outer_aggregate(select, tables, closer_tables)),
+        _ => false,
+    }
+}
+
+fn select_reads_outer_aggregate(
+    select: &SelectPlan,
+    tables: &[TableInternalId],
+    closer_tables: &[TableInternalId],
+) -> bool {
+    let joined_tables = select.table_references.joined_tables();
     let closer_tables = closer_tables
         .iter()
         .copied()
-        .chain(
-            select
-                .table_references
-                .joined_tables()
-                .iter()
-                .map(|table| table.internal_id),
-        )
+        .chain(joined_tables.iter().map(|table| table.internal_id))
         .collect::<Vec<_>>();
     let mut found = false;
     let exprs = select
@@ -2428,6 +2446,7 @@ fn subquery_reads_outer_aggregate(
                 && !is_window_call(e)
                 && expr_reads_table(e, tables)
                 && !expr_reads_table(e, &closer_tables)
+                && !select.aggregates.iter().any(|a| a.original_expr == *e)
             {
                 found = true;
                 return Ok(WalkControl::SkipChildren);
@@ -2440,6 +2459,12 @@ fn subquery_reads_outer_aggregate(
             .non_from_clause_subqueries
             .iter()
             .any(|nested| subquery_reads_outer_aggregate(nested, tables, &closer_tables))
+        || joined_tables.iter().any(|table| match &table.table {
+            Table::FromClauseSubquery(from) => {
+                plan_reads_outer_aggregate(&from.plan, tables, &closer_tables)
+            }
+            _ => false,
+        })
 }
 
 fn expr_reads_table(expr: &ast::Expr, tables: &[TableInternalId]) -> bool {

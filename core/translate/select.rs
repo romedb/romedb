@@ -7,7 +7,7 @@ use crate::schema::Table;
 use crate::stack::trace_stack;
 use crate::sync::Arc;
 use crate::translate::collate::CollationSeq;
-use crate::translate::emitter::{OperationMode, Resolver};
+use crate::translate::emitter::{OperationMode, Resolver, PER_ROW_COLUMN};
 use crate::translate::expr::{
     bind_and_rewrite_expr, expr_vector_size, walk_expr, BindingBehavior, WalkControl,
 };
@@ -864,6 +864,9 @@ fn prepare_one_select_plan(
                     .iter()
                     .map(|table| table.internal_id)
                     .collect(),
+                plan.result_columns
+                    .iter()
+                    .any(|column| column.alias.as_deref() == Some(PER_ROW_COLUMN)),
             );
             plan_subqueries_from_select_plan(program, &mut plan, resolver, connection)?;
             let aggregates_from_subqueries = resolver.take_aggregates_from_subqueries();

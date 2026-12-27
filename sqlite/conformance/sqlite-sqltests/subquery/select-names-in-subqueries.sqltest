@@ -312,3 +312,37 @@ expect {
     3|8
     5|10
 }
+
+@setup tables
+test outer-aggregate-two-levels {
+    SELECT (SELECT (SELECT count(t.a) FROM v)) FROM t;
+}
+expect {
+    4
+}
+
+@setup tables
+test outer-aggregate-from-subquery {
+    SELECT (SELECT n FROM (SELECT count(t.a) AS n FROM v)) FROM t;
+}
+expect {
+    4
+}
+
+@setup tables
+test outer-aggregate-from-subquery-deeper {
+    SELECT b, (SELECT n FROM (SELECT (SELECT max(t.a) FROM v) AS n)) FROM t GROUP BY b ORDER BY b;
+}
+expect {
+    1|3
+    2|2
+    3|5
+}
+
+@setup tables
+test outer-aggregate-union {
+    SELECT (SELECT max(t.a) UNION ALL SELECT 1) FROM t;
+}
+expect {
+    5
+}
