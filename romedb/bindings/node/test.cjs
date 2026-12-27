@@ -851,7 +851,8 @@ test('AbortSignal integrity audits preserve indexed data and allow exact retry',
     const audit = db.checkCollectionIntegrity('docs',{}, {signal:controller.signal});
     const following = db.exactlyOne('SELECT n FROM docs WHERE id=docs:prior');
     const settled = Promise.allSettled([audit,following]);
-    timer = setTimeout(() => controller.abort(),1);
+    // A Windows timer fires after about 15 ms, when this audit has ended: abort on the next turn of the loop there.
+    if (process.platform === 'win32') setImmediate(() => controller.abort()); else timer = setTimeout(() => controller.abort(),1);
     const [cancelled,read] = await settled;
     assert.equal(cancelled.status,'rejected');
     assert.equal(cancelled.reason.code,'RDB_CANCELLED');
