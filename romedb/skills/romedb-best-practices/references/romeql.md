@@ -60,6 +60,17 @@ SELECT p.jobs.*.title AS titles, p.jobs[WHERE on = true].{title} AS now FROM pos
 
 Also: `array::len`, `array::append`, `array::distinct`, `array::flatten`. In an expression, write a list as `array::new(1, 2)`. The form `[1, 2]` is for documents.
 
+## Groups
+
+```romeql
+INSERT INTO reports {author: 'Linh', day: '2026-12-01', title: 'First'};
+INSERT INTO reports {author: 'Linh', day: '2026-12-03', title: 'Second'};
+
+SELECT author, max(day) AS last_day, title FROM reports GROUP BY author;
+```
+
+With one `max()` or `min()`, the other columns come from the row that has that value, so this gives the newest report of each author. Before 0.2.45 they came from another row. With both `max()` and `min()` in one query, use a window function.
+
 ## Update
 
 | Form | The other fields |
