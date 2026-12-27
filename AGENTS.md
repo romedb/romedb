@@ -250,7 +250,14 @@ estimate passes the limit stops with an interrupt before COMMIT, like the mutati
 Keep it until upstream can limit the log size of a transaction before its commit; the
 register has the regressions.
 
-Newest patch (2026-12-27, third set): **a materialized query waits for the tables that it reads**
+Newest patches (2026-12-27, fourth set): **a WITH name means the nearest query with that name**
+(`find_cte_outer_query_ref_by_identifier` in `core/translate/plan.rs`, `plan_cte` and
+`collect_from_clause_table_refs` in `core/translate/planner.rs`, `cte_being_defined` in
+`core/vdbe/builder.rs`) and **a filled query does not decide where its outer query runs**
+(`eval_at_for_select_plan` in `core/translate/plan.rs`). The register has the reasons and the
+regressions.
+
+Newer patch (2026-12-27, third set): **a materialized query waits for the tables that it reads**
 (`plan_reads_outer_tables` in `core/translate/plan.rs`, used by
 `pre_materialize_multi_ref_ctes_in_tables` in `core/translate/subquery.rs`). The register has the
 reason and the regressions.

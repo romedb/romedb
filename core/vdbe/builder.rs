@@ -255,7 +255,7 @@ pub struct ProgramBuilder {
     /// Stack of CTE names currently being planned. Used to detect circular
     /// references in non-recursive CTEs and to prevent fallthrough to schema
     /// resolution for same-named tables/views.
-    ctes_being_defined: Vec<String>,
+    ctes_being_defined: Vec<(String, usize)>,
     /// Stack of views currently being expanded, keyed by `(database_id, name)`
     /// so a view is distinguished from a same-named view in another attached or
     /// temp schema. Used to detect self-referential views.
@@ -783,29 +783,48 @@ impl ProgramBuilder {
     /// Mark a CTE name as currently being planned. While on the stack,
     /// `parse_table` will reject references to this name with "circular
     /// reference" instead of falling through to schema resolution.
-    pub fn push_cte_being_defined(&mut self, name: String) {
-        self.ctes_being_defined.push(name);
+    pub fn push_cte_being_defined(&mut self, name: String, cte_id: usize) {
+        self.ctes_being_defined.push((name, cte_id));
     }
 
-    /// Remove the most recently pushed CTE name after planning completes.
-    pub fn pop_cte_being_defined(&mut self) {
-        self.ctes_being_defined.pop();
+    /// Remove a CTE after planning completes. It is not always the last one, because
+    /// [Self::unmask_shadowed_ctes_being_defined] adds names at the end.
+    pub fn pop_cte_being_defined(&mut self, cte_id: usize) {
+        if let Some(position) = self
+            .ctes_being_defined
+            .iter()
+            .rposition(|(_, defined)| *defined == cte_id)
+        {
+            self.ctes_being_defined.remove(position);
+        }
     }
 
     /// Check whether a name refers to a CTE currently being planned.
     pub fn is_cte_being_defined(&self, name: &str) -> bool {
-        self.ctes_being_defined.iter().any(|n| n == name)
+        self.cte_being_defined(name).is_some()
+    }
+
+    /// The ID of the innermost CTE with this name that is being planned.
+    pub fn cte_being_defined(&self, name: &str) -> Option<usize> {
+        self.ctes_being_defined
+            .iter()
+            .filter(|(defined, _)| defined == name)
+            .map(|(_, cte_id)| *cte_id)
+            .max()
     }
 
     /// Hide CTEs being defined whose names an inner WITH clause redefines:
     /// the inner definitions shadow the outer names for that lexical scope,
     /// so references to them are not circular. Returns the hidden names for
     /// [Self::unmask_shadowed_ctes_being_defined].
-    pub fn mask_shadowed_ctes_being_defined(&mut self, shadowing_names: &[String]) -> Vec<String> {
+    pub fn mask_shadowed_ctes_being_defined(
+        &mut self,
+        shadowing_names: &[String],
+    ) -> Vec<(String, usize)> {
         let mut masked = Vec::new();
-        self.ctes_being_defined.retain(|name| {
+        self.ctes_being_defined.retain(|(name, cte_id)| {
             if shadowing_names.contains(name) {
-                masked.push(name.clone());
+                masked.push((name.clone(), *cte_id));
                 false
             } else {
                 true
@@ -815,9 +834,9 @@ impl ProgramBuilder {
     }
 
     /// Restore names hidden by [Self::mask_shadowed_ctes_being_defined] when
-    /// their shadowing scope ends. Membership is all that matters for the
-    /// circular-reference check, so restore order is irrelevant.
-    pub fn unmask_shadowed_ctes_being_defined(&mut self, masked: Vec<String>) {
+    /// their shadowing scope ends. They go to the end of
+    /// the list.
+    pub fn unmask_shadowed_ctes_being_defined(&mut self, masked: Vec<(String, usize)>) {
         self.ctes_being_defined.extend(masked);
     }
 

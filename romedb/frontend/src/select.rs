@@ -71,27 +71,31 @@ fn native_scalar_collation(
     inner: &Select,
     local: &std::collections::BTreeSet<String>,
 ) -> Result<String> {
-    let mut sql = Cmd::Stmt(Stmt::Select(inner.clone())).to_string();
-    for scope in metadata_scopes.iter().rev() {
-        sql = format!(
-            "{scope} SELECT * FROM ({})",
-            sql.trim().trim_end_matches(';')
-        );
-    }
-    let statement = match connection.prepare(sql) {
-        Ok(statement) => statement,
-        Err(error) if error.to_string().contains("no such column:") => return Ok("BINARY".into()),
-        Err(error)
-            if error
-                .to_string()
-                .split_once("no such table: ")
-                .is_some_and(|(_, alias)| {
-                    local.contains(&alias.trim().trim_matches('"').to_ascii_lowercase())
-                }) =>
-        {
-            return Ok("BINARY".into())
+    let mut probe = inner.clone();
+    let statement = loop {
+        let mut sql = Cmd::Stmt(Stmt::Select(probe.clone())).to_string();
+        for scope in metadata_scopes.iter().rev() {
+            sql = format!(
+                "{scope} SELECT * FROM ({})",
+                sql.trim().trim_end_matches(';')
+            );
         }
-        Err(error) => return Err(error.into()),
+        let error = match connection.prepare(sql) {
+            Ok(statement) => break statement,
+            Err(error) => error,
+        };
+        if error.to_string().contains("no such column:") {
+            return Ok("BINARY".into());
+        }
+        let Some(table) = missing_table(&error) else {
+            return Err(error.into());
+        };
+        if local.contains(&table) {
+            return Ok("BINARY".into());
+        }
+        if !replace_columns_with_null(&mut probe, &table)? {
+            return Err(error.into());
+        }
     };
     let program = statement.get_program();
     let mut implicit = None;
@@ -120,6 +124,43 @@ fn native_scalar_collation(
     }
     Ok(explicit.or(implicit).unwrap_or_else(|| "BINARY".into()))
 }
+
+fn missing_table(error: &turso_core::LimboError) -> Option<String> {
+    let message = error.to_string();
+    let (_, table) = message.split_once("no such table: ")?;
+    Some(
+        table
+            .trim()
+            .trim_matches(['"', '`', '[', ']'])
+            .to_ascii_lowercase(),
+    )
+}
+
+/// The WITH queries of a query, after those of the queries around it that it does not hide.
+fn with_queries_around(own: Option<&With>, around: Option<&With>) -> Option<With> {
+    let (Some(own), Some(around)) = (own, around) else {
+        return own.or(around).cloned();
+    };
+    let is_hidden = |cte: &CommonTableExpr| {
+        own.ctes.iter().any(|inner| {
+            inner
+                .tbl_name
+                .as_str()
+                .eq_ignore_ascii_case(cte.tbl_name.as_str())
+        })
+    };
+    let mut with = own.clone();
+    with.recursive |= around.recursive;
+    with.ctes = around
+        .ctes
+        .iter()
+        .filter(|cte| !is_hidden(cte))
+        .chain(&own.ctes)
+        .cloned()
+        .collect();
+    Some(with)
+}
+
 // Grouping can change the row selected by unordered distinct-set pagination.
 // UNION ALL uses direct arms so the engine can skip projections before OFFSET.
 fn direct_compound_pagination(select: &Select) -> bool {
@@ -3806,7 +3847,7 @@ fn source(
         // Retain native types/affinity while exposing the closed column set to
         // mixed derived-source name resolution and star expansion.
         let query = sql.trim().trim_end_matches(';');
-        let probe = if let Some(with) = native_with {
+        let probe = if let Some(with) = native_with.filter(|with| !with.ctes.is_empty()) {
             format!("{with} SELECT * FROM ({query})")
         } else {
             format!("SELECT * FROM ({query})")
@@ -5522,9 +5563,10 @@ impl Connection {
         ctes: &CteSources,
         exists: bool,
         logical_parent: bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let mut reads_collection = false;
         if !correlation_sources.iter().any(Source::logical) {
-            return Ok(());
+            return Ok(false);
         }
         if inner.with.is_none()
             && !inner.body.compounds.is_empty()
@@ -5543,7 +5585,7 @@ impl Connection {
                     limit: None,
                 };
                 preserve_compound_column_names(&mut single);
-                self.correlate_collection_inner(
+                reads_collection |= self.correlate_collection_inner(
                     &mut single,
                     correlation_sources,
                     params,
@@ -5553,7 +5595,7 @@ impl Connection {
                 )?;
                 *arm = single.body.select;
             }
-            return Ok(());
+            return Ok(reads_collection);
         }
         let tuple_projection = matches!(&inner.body.select, OneSelect::Select { columns, .. }
             if columns.iter().any(|column| matches!(column,
@@ -5562,7 +5604,7 @@ impl Connection {
         if let Some(with) = &mut inner.with {
             if !with.recursive {
                 for cte in &mut with.ctes {
-                    self.correlate_collection_inner(
+                    reads_collection |= self.correlate_collection_inner(
                         &mut cte.select,
                         correlation_sources,
                         params,
@@ -5681,6 +5723,7 @@ impl Connection {
                     )?);
                 }
             }
+            reads_collection |= local.iter().any(Source::logical);
             let local_count = 1 + from.joins.len();
             let visible: Vec<_> = correlation_sources
                 .iter()
@@ -5743,7 +5786,7 @@ impl Connection {
                         | Expr::InSelect { rhs: query, .. } = expr
                         {
                             let before = query.to_string();
-                            if let Err(error) = self.correlate_collection_inner(
+                            match self.correlate_collection_inner(
                                 query,
                                 &visible,
                                 params,
@@ -5751,7 +5794,8 @@ impl Connection {
                                 exists,
                                 logical_parent || tuple_projection,
                             ) {
-                                failure = Some(error);
+                                Ok(reads_collection) => nested_logical |= reads_collection,
+                                Err(error) => failure = Some(error),
                             }
                             nested_logical |= query.to_string() != before;
                             return Ok(if membership {
@@ -5767,6 +5811,7 @@ impl Connection {
                     }
                 }
             }
+            reads_collection |= nested_logical;
             // A local WITH may hide the logical source behind a
             // CTE name. Probe lowering only (never execution) to
             // distinguish it from a wholly native inner query.
@@ -5870,7 +5915,7 @@ impl Connection {
                 }
             }
         }
-        Ok(())
+        Ok(reads_collection)
     }
 
     fn lower_collection_select(
@@ -6001,28 +6046,12 @@ impl Connection {
             let mut resolved_ctes = Vec::new();
             for index in 0..with.ctes.len() {
                 let mut cte = with.ctes[index].clone();
-                // The pinned resolver chooses an enclosing same-name CTE.
-                // Preserve that choice before introducing additional WITH levels.
-                let inherited_native = inherited_ctes
-                    .and_then(|ctes| ctes.get(&cte.tbl_name.as_str().to_ascii_lowercase()))
-                    .and_then(Option::as_ref)
-                    .is_some_and(|source| !source.logical());
-                if let Some(inherited) = native_with.filter(|_| inherited_native).and_then(|with| {
-                    with.ctes.iter().find(|outer| {
-                        outer
-                            .tbl_name
-                            .as_str()
-                            .eq_ignore_ascii_case(cte.tbl_name.as_str())
-                    })
-                }) {
-                    cte = inherited.clone();
-                }
-
                 let sql = Cmd::Stmt(Stmt::Select(cte.select.clone())).to_string();
-                let preceding = With {
+                let own = With {
                     recursive: false,
                     ctes: resolved_ctes.clone(),
                 };
+                let preceding = with_queries_around(Some(&own), native_with);
                 let plan = match self.lower_collection_select(
                     &sql,
                     &sql,
@@ -6031,7 +6060,7 @@ impl Connection {
                         trusted: true,
                         nested: true,
                         ctes: Some(&ctes),
-                        native_with: Some(&preceding),
+                        native_with: preceding.as_ref(),
                         membership_namespace: index + 1,
                         force_logical: force_logical || tuple_projection,
                         ..Default::default()
@@ -6229,6 +6258,7 @@ impl Connection {
                         || (trusted && positional && native_insert.is_none()),
                     SelectOptions {
                         ctes: Some(&ctes),
+                        native_with,
                         ignore_unused,
                         ..Default::default()
                     },
@@ -6348,7 +6378,7 @@ impl Connection {
                                             table,
                                             params,
                                             &ctes,
-                                            select.with.as_ref().or(native_with),
+                                            with_queries_around(select.with.as_ref(), native_with).as_ref(),
                                             anonymous_source_alias(from, position),
                                             from.joins.iter().any(|join| {
                                                 matches!(
@@ -6461,7 +6491,8 @@ impl Connection {
                                         table,
                                         params,
                                         &ctes,
-                                        select.with.as_ref().or(native_with),
+                                        with_queries_around(select.with.as_ref(), native_with)
+                                            .as_ref(),
                                         anonymous_source_alias(from, position),
                                         true,
                                     )?
@@ -6782,12 +6813,13 @@ impl Connection {
         };
         let mut sources = Vec::new();
         if let Some(from) = from {
+            let visible_with = with_queries_around(select.with.as_ref(), native_with);
             let first = match source(
                 self,
                 &from.select,
                 params,
                 &ctes,
-                select.with.as_ref().or(native_with),
+                visible_with.as_ref(),
                 anonymous_source_alias(from, 0),
                 true,
             ) {
@@ -6802,7 +6834,7 @@ impl Connection {
                     &join.table,
                     params,
                     &ctes,
-                    select.with.as_ref().or(native_with),
+                    visible_with.as_ref(),
                     anonymous_source_alias(from, position + 1),
                     true,
                 ) {
@@ -8018,14 +8050,7 @@ impl Connection {
                 Ok(statement) => return Ok((statement, reads_outer_table)),
                 Err(error) => error,
             };
-            let message = error.to_string();
-            let table = message.split_once("no such table: ").map(|(_, table)| {
-                table
-                    .trim()
-                    .trim_matches(['"', '`', '[', ']'])
-                    .to_ascii_lowercase()
-            });
-            let replaced = match table {
+            let replaced = match missing_table(&error) {
                 Some(table) => replace_columns_with_null(&mut select, &table)?,
                 None => false,
             };
@@ -8044,6 +8069,7 @@ impl Connection {
         options: SelectOptions<'_>,
     ) -> Result<Option<LoweredSelect>> {
         let ctes = options.ctes.expect("compound CTE scope");
+        let visible_with = with_queries_around(select.with.as_ref(), options.native_with);
         let arms = std::iter::once(&select.body.select)
             .chain(select.body.compounds.iter().map(|arm| &arm.select));
         let mut plans = Vec::new();
@@ -8064,7 +8090,7 @@ impl Connection {
                 params,
                 SelectOptions {
                     membership_namespace: arm_index + 1,
-                    native_with: select.with.as_ref().or(options.native_with),
+                    native_with: visible_with.as_ref(),
                     trusted: true,
                     nested: true,
                     ctes: Some(ctes),

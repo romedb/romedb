@@ -1,0 +1,164 @@
+@database :memory:
+
+test with-names-used-again-in-list {
+  WITH a AS (SELECT 1 AS x) SELECT (WITH a AS (SELECT 2 AS x) SELECT 2 IN (SELECT x FROM a)) AS v;
+}
+expect {
+  1
+}
+
+test with-names-used-again-from {
+  WITH a AS (SELECT 1 AS x) SELECT (WITH a AS (SELECT 2 AS x) SELECT x FROM a) AS v;
+}
+expect {
+  2
+}
+
+test with-names-used-again-scalar {
+  WITH a AS (SELECT 1 AS x) SELECT (WITH a AS (SELECT 2 AS x) SELECT (SELECT x FROM a)) AS v;
+}
+expect {
+  2
+}
+
+test with-names-used-again-exists {
+  WITH a AS (SELECT 1 AS x) SELECT EXISTS (WITH a AS (SELECT 2 AS x) SELECT 1 WHERE EXISTS (SELECT 1 FROM a WHERE x=2)) AS v;
+}
+expect {
+  1
+}
+
+test with-names-used-again-other-query-reads-the-outer-name {
+  WITH a AS (SELECT 1 AS x), b AS (SELECT x FROM a) SELECT (WITH a AS (SELECT 2 AS x) SELECT x FROM b) AS v;
+}
+expect {
+  1
+}
+
+test with-names-used-again-other-query-in-a-scalar-subquery {
+  WITH a AS (SELECT 1 AS x), b AS (SELECT x FROM a) SELECT (WITH a AS (SELECT 2 AS x) SELECT (SELECT x FROM b)) AS v;
+}
+expect {
+  1
+}
+
+test with-names-used-again-both-in-one-subquery {
+  WITH a AS (SELECT 1 AS x), b AS (SELECT x FROM a) SELECT (WITH a AS (SELECT 2 AS x) SELECT (SELECT max(b.x)+max(a.x) FROM a,b)) AS v;
+}
+expect {
+  3
+}
+
+test with-names-used-again-in-from-subquery {
+  SELECT v FROM (WITH a AS (SELECT 1 AS x) SELECT (WITH a AS (SELECT 2 AS x) SELECT (SELECT x FROM a)) AS v);
+}
+expect {
+  2
+}
+
+test with-names-used-again-beside-the-outer-table {
+  WITH a AS (SELECT 1 AS x) SELECT x, (WITH a AS (SELECT 2 AS x) SELECT (SELECT x FROM a)) AS v FROM a WHERE x IN (SELECT x FROM a);
+}
+expect {
+  1|2
+}
+
+test with-names-used-again-other-query-with-a-subquery {
+  WITH a AS (SELECT 1 AS x), b AS (SELECT x FROM a WHERE x IN (SELECT x FROM a)) SELECT (WITH a AS (SELECT 2 AS x) SELECT (SELECT x FROM b)) AS v;
+}
+expect {
+  1
+}
+
+test with-names-used-again-later-query {
+  WITH b AS (SELECT x+10 AS x FROM a), a AS (SELECT 1 AS x) SELECT (WITH a AS (SELECT 2 AS x) SELECT (SELECT x FROM b)) AS v;
+}
+expect {
+  11
+}
+
+test with-names-used-again-inside-its-own-definition {
+  WITH a AS (SELECT 1 AS x WHERE (WITH a AS (SELECT 5 AS x) SELECT 5 IN (SELECT x FROM a))) SELECT (SELECT x FROM a) AS v;
+}
+expect {
+  1
+}
+
+test with-names-used-again-in-a-from-subquery-of-the-inner-query {
+  WITH a AS (SELECT 1 AS x) SELECT (WITH a AS (SELECT 2 AS x) SELECT v FROM (SELECT x AS v FROM a)) AS v;
+}
+expect {
+  2
+}
+
+test with-names-used-again-in-a-union-of-the-inner-query {
+  WITH a AS (SELECT 1 AS x) SELECT (WITH a AS (SELECT 2 AS x) SELECT sum(v) FROM (SELECT x AS v FROM a UNION ALL SELECT x + 10 FROM a)) AS v;
+}
+expect {
+  14
+}
+
+test with-names-used-again-inside-a-query-that-is-read-by-from {
+  WITH s AS (WITH m AS (SELECT 1 AS y WHERE (WITH s AS (SELECT 1 AS v) SELECT 1 IN (SELECT v FROM s))) SELECT v FROM (SELECT y AS v FROM m UNION ALL SELECT 9 WHERE 0)) SELECT 1 IN (SELECT v FROM s) AS v;
+}
+expect {
+  1
+}
+
+test with-names-used-again-three-levels-of-from {
+  WITH a AS (SELECT 1 AS x) SELECT v, (WITH a AS (SELECT 2 AS x) SELECT v + (WITH a AS (SELECT 3 AS x) SELECT max(w) FROM (SELECT x AS w FROM a)) FROM (SELECT x AS v FROM a)) AS w FROM (SELECT x AS v FROM a);
+}
+expect {
+  1|5
+}
+
+test with-names-used-again-later-query-has-the-name-of-a-nested-one {
+  WITH a AS (WITH b AS (SELECT 2 AS x) SELECT x FROM b), b AS (SELECT x + 1 AS x FROM a) SELECT a.x, b.x FROM a, b;
+}
+expect {
+  2|3
+}
+
+test with-names-used-again-nested-query-reads-the-query-before {
+  WITH a AS (SELECT 1 AS x), b AS (WITH c AS (SELECT x + 1 AS x FROM a) SELECT x FROM c) SELECT x FROM b;
+}
+expect {
+  2
+}
+
+test with-names-used-again-nested-query-reads-the-query-after {
+  WITH b AS (WITH c AS (SELECT x + 1 AS x FROM a) SELECT x FROM c), a AS (SELECT 1 AS x) SELECT x FROM b;
+}
+expect {
+  2
+}
+
+test with-names-used-again-nested-query-that-nothing-reads {
+  WITH a AS (WITH c AS (SELECT x FROM b) SELECT 1 AS x), b AS (SELECT x + 1 AS x FROM a) SELECT x FROM b;
+}
+expect {
+  2
+}
+
+test nested-with-query-that-is-not-read-reads-an-outer-one {
+    WITH b AS (SELECT 1 AS x), c AS (WITH d AS (SELECT x+1 AS x FROM b) SELECT q.x FROM (SELECT 7 AS x) AS q)
+    SELECT x FROM c;
+}
+expect {
+    7
+}
+
+test nested-with-queries-that-read-each-other-and-an-outer-one {
+    WITH b AS (SELECT 1 AS x), c AS (WITH d AS (SELECT x+1 AS x FROM b), e AS (SELECT x*10 AS x FROM d) SELECT 7 AS x)
+    SELECT c.x, (WITH d AS (SELECT x+1 AS x FROM b), e AS (SELECT x*10 AS x FROM d) SELECT x FROM e) FROM c;
+}
+expect {
+    7|20
+}
+
+test nested-with-query-that-is-not-read-reads-a-later-one {
+    WITH b AS (SELECT x FROM c), c AS (WITH d AS (SELECT x FROM b) SELECT 5 AS x) SELECT x FROM b;
+}
+expect {
+    5
+}

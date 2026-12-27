@@ -118,3 +118,62 @@ expect {
   13
   14
 }
+
+@setup tables
+test materialized-with-outer-table-subquery-inside-a-filled-query {
+  SELECT k FROM t p WHERE EXISTS (WITH a AS MATERIALIZED (SELECT o.x FROM o WHERE (WITH s AS MATERIALIZED (SELECT e.x FROM t e WHERE e.k > p.k AND (WITH n AS MATERIALIZED (SELECT * FROM (SELECT count(*) FROM o f WHERE f.x > p.k) LIMIT 1) SELECT e.x < (SELECT * FROM n))) SELECT o.x IN (SELECT x FROM s))) SELECT * FROM a) ORDER BY k;
+}
+expect {
+  1
+  2
+}
+
+@setup tables
+test materialized-with-outer-table-subquery-inside-a-filled-query-reads-three-tables {
+  SELECT k FROM t p WHERE EXISTS (WITH a AS MATERIALIZED (SELECT o.x FROM o WHERE (WITH s AS MATERIALIZED (SELECT e.x FROM t e WHERE e.k > p.k AND (WITH n AS MATERIALIZED (SELECT * FROM (SELECT count(*) FROM o f WHERE f.x > p.k) LIMIT 1) SELECT e.x < (SELECT * FROM n) + o.k)) SELECT o.x IN (SELECT x FROM s))) SELECT * FROM a) ORDER BY k;
+}
+expect {
+  1
+  2
+}
+
+@setup tables
+test materialized-with-outer-table-inner-query-has-the-same-name {
+  WITH a AS MATERIALIZED (SELECT 2 AS x WHERE (WITH a AS MATERIALIZED (SELECT 1 AS x) SELECT 1 IN (SELECT x FROM a))) SELECT x, 2 IN (SELECT x FROM a) FROM a;
+}
+expect {
+  2|1
+}
+
+@setup tables
+test materialized-with-outer-table-inner-query-has-the-same-name-without-materialized {
+  WITH a AS (SELECT k AS x FROM o WHERE (WITH a AS (SELECT 1 AS x UNION SELECT 3) SELECT o.x IN (SELECT x FROM a))) SELECT x FROM a WHERE x IN (SELECT x FROM a) ORDER BY x;
+}
+expect {
+  1
+  3
+}
+
+@setup tables
+test materialized-with-outer-table-three-queries-have-the-same-name {
+  WITH a AS (SELECT 3 AS x WHERE (WITH a AS (SELECT 2 AS x WHERE (WITH a AS (SELECT 1 AS x) SELECT 1 IN (SELECT x FROM a))) SELECT 2 IN (SELECT x FROM a))) SELECT 3 IN (SELECT x FROM a);
+}
+expect {
+  1
+}
+
+@setup tables
+test materialized-with-outer-table-reads-its-own-name-in-an-expression {
+  WITH a AS (SELECT 1 AS x WHERE 1 IN (SELECT x FROM a)) SELECT * FROM a;
+}
+expect error {
+  circular reference: a
+}
+
+@setup tables
+test materialized-with-outer-table-reads-its-own-name-inside-another-query-with-that-name {
+  WITH a AS (SELECT 1 AS x) SELECT (WITH a AS (SELECT 2 AS x WHERE 1 IN (SELECT x FROM a)) SELECT x FROM a);
+}
+expect error {
+  circular reference: a
+}

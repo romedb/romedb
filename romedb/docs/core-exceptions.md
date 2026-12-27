@@ -18,6 +18,39 @@ search then returned every row. `TableReferences::row_is_always_present` in
 Keep this exception until upstream checks the join in `is_nonnull`. The regressions are in
 `sqlite/conformance/sqlite-sqltests/subquery/missing-outer-row.sqltest`.
 
+## A WITH name means the nearest query with that name (2026-12-27)
+
+When an inner `WITH` query had the name of an outer one, a subquery below it read the outer query,
+so `WITH a AS (SELECT 1 AS x) SELECT (WITH a AS (SELECT 2 AS x) SELECT (SELECT x FROM a))` gave 1.
+Other queries of this kind were refused with `circular reference`, or never ended. The changes in
+`core/translate/planner.rs`, `core/translate/plan.rs` and `core/vdbe/builder.rs`:
+
+- `find_cte_outer_query_ref_by_identifier` takes the nearest query, and a `FROM` subquery compares
+  query IDs instead of names.
+- A `WITH` query that is planned again only sees the names from where it was written
+  (`outer_query_refs_visible_to_cte`).
+- The list of `WITH` queries in progress keeps their IDs. A name in it is not a circular reference
+  when a later query with that name is visible, and the right entry is removed at the end.
+- `collect_from_clause_table_refs` leaves out the names that a nested `WITH` defines and follows the
+  nested queries that are read. The names in a nested query that nothing reads are kept apart
+  (`in_unread_ctes`), because that query is planned too. They count only when they do not make a
+  circle of `WITH` queries (`cte_reads`).
+
+One difference from SQLite is on purpose and older: in `WITH c AS (WITH c AS (SELECT 1) SELECT 2
+UNION ALL SELECT * FROM c)`, SQLite takes the last `c` as a recursive read. Here it is the inner `c`.
+
+Keep this exception until upstream does the same. The regressions are in
+`sqlite/conformance/sqlite-sqltests/subquery/with-names-used-again.sqltest`.
+
+## A filled query does not decide where its outer query runs (2026-12-27)
+
+A query that is filled early keeps the loop number of its own subqueries. `eval_at_for_select_plan`
+in `core/translate/plan.rs` read that number as a loop of the outer query, and the engine refused
+the query with `all before-loop subqueries should have already been emitted`. It now looks up the
+outer tables that the subquery read. Keep this exception until upstream does the same. The
+regressions are the `subquery-inside-a-filled-query` tests in
+`sqlite/conformance/sqlite-sqltests/subquery/materialized-with-outer-table.sqltest`.
+
 ## A materialized query waits for the tables that it reads (2026-12-27)
 
 `WITH ... AS MATERIALIZED` queries are filled before the loops of the query that uses them. The
