@@ -30,6 +30,8 @@ With the MCP server at `https://cloud.romedb.com/mcp`, call `describe_database` 
 
 Files go from the browser straight to storage. The server makes a session for one file, with `db.files.createUploadSession(...)`. The page uses `createUploader` from `@romedb/client/uploads`. Do not send the bytes through your server.
 
+For a file that is already on the server, use `db.files.uploadPath('videos/film.mp4', { mediaType: 'video/mp4' })`, in Node.js with `@romedb/client` 0.2.44 or later. Do not use `db.files.upload` with `fs.openAsBlob`: for a file over 4 GiB it stores only a part, without an error.
+
 Each file is a row in `romedb_files`. Link it from your own record:
 
 ```js
