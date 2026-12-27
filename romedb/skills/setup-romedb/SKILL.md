@@ -21,8 +21,8 @@ Find out, without asking, what the files can tell you:
 | Project | Install | Database |
 | --- | --- | --- |
 | Workers, Vercel or another place without a lasting disk | `@romedb/client` | RomeDB Cloud, and `romedb serve` in development |
-| A server with a disk, on Linux x64 with Node.js 22 or later | `@romedb/node` | A file |
-| Development on macOS, or on Windows without WSL | `@romedb/client` | A database that runs elsewhere |
+| A computer or server with a disk, with Node.js 22 or later, on Linux, macOS (Apple silicon) or Windows x64 | `@romedb/node` | A file |
+| Alpine Linux, or a Mac with an Intel processor | `@romedb/client` | A database that runs elsewhere |
 
 If two fit, ask the user one question: a file on the server, or a database in Cloud? RomeDB Cloud is a test release and accounts are by invitation, so say that before they choose it. Never install `@romedb/node` in a Worker.
 
@@ -81,7 +81,7 @@ CREATE INDEX posts_author ON posts(author);
 
 ## 5. Check it
 
-Write a small script that inserts one record, reads it back and deletes it, with parameters. Run it. If you cannot run it, because there is no token or no Linux x64, say so and give the user the command.
+Write a small script that inserts one record, reads it back and deletes it, with parameters. Run it. If you cannot run it, because there is no token or no engine for the system, say so and give the user the command.
 
 ## 6. Report
 

@@ -11,7 +11,7 @@ Move the project of the user from a SQLite file to RomeDB. Follow the `romedb-be
 
 ## 1. Check the file
 
-You need the [`romedb` command](https://romedb.com/docs/installation), on Linux x64 or in WSL.
+You need the [`romedb` command](https://romedb.com/docs/installation), on Linux, macOS (Apple silicon) or Windows.
 
 ```sh
 romedb sqlite check app.sqlite

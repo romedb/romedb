@@ -2,8 +2,8 @@
 
 | Where the code runs | Package |
 | --- | --- |
-| Workers, Vercel, a browser backend, macOS, Windows, anywhere without a lasting disk | `@romedb/client`, over HTTP to RomeDB Cloud or `romedb serve` |
-| A server with a disk, Linux x64, Node.js 22 or later | `@romedb/node`, which opens a file |
+| Workers, Vercel, a browser backend, anywhere without a lasting disk | `@romedb/client`, over HTTP to RomeDB Cloud or `romedb serve` |
+| A computer or server with a disk, Node.js 22 or later, on Linux (glibc), macOS (Apple silicon) or Windows x64 | `@romedb/node`, which opens a file. Install with optional dependencies: they hold the engine for the system |
 | Python 3.10 or later, Linux x64 | The wheel in the release archive. It is not on PyPI |
 
 Keep a token on the server. Never put it in browser code or in a variable that starts with `NEXT_PUBLIC_`.
