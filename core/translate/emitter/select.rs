@@ -4,7 +4,7 @@ use crate::{
     schema::{BTreeCharacteristics, BTreeTable},
     sync::Arc,
     translate::{
-        aggregation::emit_ungrouped_aggregation,
+        aggregation::{emit_ungrouped_aggregation, ColumnSourceRow},
         emitter::{
             build_rowid_column, init_exists_result_regs, init_limit, Column, CursorID, CursorType,
             MaterializedBuildInput, MaterializedBuildInputMode, MaterializedColumnRef,
@@ -115,16 +115,26 @@ pub fn emit_query<'a>(
     emit_from_clause_subqueries(program, t_ctx, &mut plan.table_references, &plan.join_order)?;
 
     // For non-grouped aggregation queries that also have non-aggregate columns,
-    // we need to ensure non-aggregate columns are only emitted once.
-    // This flag helps track whether we've already emitted these columns.
-    let has_ungrouped_nonagg_cols = !plan.aggregates.is_empty()
-        && plan.group_by.is_none()
+    // the columns take their values from one row.
+    // This flag tells whether a row was read.
+    let has_ungrouped_nonagg_cols = plan.has_aggregates_without_group_keys()
         && plan.result_columns.iter().any(|c| !c.contains_aggregates);
+    let columns_after_aggregation = if plan.has_aggregates_without_group_keys() {
+        plan.columns_read_after_aggregation()?
+    } else {
+        Vec::new()
+    };
 
-    if has_ungrouped_nonagg_cols {
+    if has_ungrouped_nonagg_cols || !columns_after_aggregation.is_empty() {
         let flag = program.alloc_register();
-        program.emit_int(0, flag); // Initialize flag to 0 (not yet emitted)
+        program.emit_int(0, flag); // Initialize flag to 0 (no row yet)
         t_ctx.reg_nonagg_emit_once_flag = Some(flag);
+        t_ctx.column_source_row = ColumnSourceRow::index_of_only_min_or_max(plan, &t_ctx.resolver)
+            .map(|index| ColumnSourceRow::new(program, index));
+        for column in columns_after_aggregation {
+            let reg = program.alloc_registers_and_init_w_null(1);
+            t_ctx.columns_after_aggregation.push((column, reg));
+        }
     }
 
     // Allocate registers for result columns
@@ -230,7 +240,11 @@ pub fn emit_query<'a>(
         &mut plan.non_from_clause_subqueries,
     )?;
 
+    let shares_limit_with_compound = t_ctx
+        .limit_ctx
+        .is_some_and(|limit| !limit.initialize_counter);
     if matches!(plan.simple_aggregate, Some(SimpleAggregate::Count))
+        && !shares_limit_with_compound
         && emit_simple_count(program, t_ctx, plan)?
     {
         // Keep LIMIT's early-exit jump target valid even on the simple_count fast path.

@@ -1,0 +1,376 @@
+@database :memory:
+
+# A UNION, INTERSECT or EXCEPT query as one value gives its first row, or NULL without rows.
+
+setup rows {
+    CREATE TABLE t(a INTEGER, b INTEGER, s TEXT);
+    CREATE TABLE o(x INTEGER, y INTEGER);
+    INSERT INTO t VALUES(1,10,'one'),(2,20,'two'),(3,30,'three');
+    INSERT INTO o VALUES(1,5),(1,6),(3,7);
+}
+
+@setup rows
+test scalar-compound-union {
+    SELECT a,(SELECT 2 UNION SELECT 1) FROM t ORDER BY a;
+}
+expect {
+    1|1
+    2|1
+    3|1
+}
+
+@setup rows
+test scalar-compound-union-all {
+    SELECT (SELECT 6 UNION ALL SELECT 5);
+}
+expect {
+    6
+}
+
+@setup rows
+test scalar-compound-intersect {
+    SELECT (SELECT x FROM o INTERSECT SELECT 3),(SELECT 1 INTERSECT SELECT 2) IS NULL;
+}
+expect {
+    3|1
+}
+
+@setup rows
+test scalar-compound-except {
+    SELECT (SELECT x FROM o EXCEPT SELECT 1);
+}
+expect {
+    3
+}
+
+@setup rows
+test scalar-compound-outer-column {
+    SELECT a,(SELECT y FROM o WHERE x=t.a UNION ALL SELECT -a) FROM t ORDER BY a;
+}
+expect {
+    1|5
+    2|-2
+    3|7
+}
+
+@setup rows
+test scalar-compound-outer-column-union {
+    SELECT a,(SELECT y FROM o WHERE x=t.a UNION SELECT a+5) FROM t ORDER BY a;
+}
+expect {
+    1|5
+    2|7
+    3|7
+}
+
+@setup rows
+test scalar-compound-outer-column-both {
+    SELECT a,(SELECT y FROM o WHERE x=t.a UNION SELECT y FROM o WHERE x=t.a+1) FROM t ORDER BY a;
+}
+expect {
+    1|5
+    2|7
+    3|7
+}
+
+@setup rows
+test scalar-compound-no-rows {
+    SELECT a,(SELECT y FROM o WHERE x=t.a+10 UNION ALL SELECT y FROM o WHERE x=t.a+20) IS NULL FROM t ORDER BY a;
+}
+expect {
+    1|1
+    2|1
+    3|1
+}
+
+@setup rows
+test scalar-compound-order-by {
+    SELECT a,(SELECT y FROM o WHERE x=t.a UNION SELECT 6 ORDER BY 1 DESC) FROM t ORDER BY a;
+}
+expect {
+    1|6
+    2|6
+    3|7
+}
+
+@setup rows
+test scalar-compound-order-by-offset {
+    SELECT a,(SELECT y FROM o WHERE x=t.a UNION SELECT 9 ORDER BY 1 LIMIT 5 OFFSET 1) FROM t ORDER BY a;
+}
+expect {
+    1|6
+    2|
+    3|9
+}
+
+@setup rows
+test scalar-compound-offset {
+    SELECT (SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 LIMIT 2 OFFSET 1);
+}
+expect {
+    2
+}
+
+@setup rows
+test scalar-compound-limit-zero {
+    SELECT (SELECT 1 UNION ALL SELECT 2 LIMIT 0) IS NULL;
+}
+expect {
+    1
+}
+
+@setup rows
+test scalar-compound-three-parts {
+    SELECT a,(SELECT y FROM o WHERE x=t.a UNION SELECT 4 UNION ALL SELECT 1) FROM t ORDER BY a;
+}
+expect {
+    1|4
+    2|4
+    3|4
+}
+
+@setup rows
+test scalar-compound-where {
+    SELECT a FROM t WHERE b>(SELECT 5 UNION SELECT 15 ORDER BY 1 DESC) ORDER BY a;
+}
+expect {
+    2
+    3
+}
+
+@setup rows
+test scalar-compound-where-outer {
+    SELECT a FROM t WHERE a+4=(SELECT y FROM o WHERE x=t.a UNION SELECT 99) ORDER BY a;
+}
+expect {
+    1
+    3
+}
+
+@setup rows
+test scalar-compound-order-by-clause {
+    SELECT a FROM t ORDER BY (SELECT y FROM o WHERE x=t.a UNION SELECT 6 ORDER BY 1 LIMIT 1),a DESC;
+}
+expect {
+    1
+    3
+    2
+}
+
+@setup rows
+test scalar-compound-row-value {
+    SELECT a FROM t WHERE (a,b)=(SELECT 2,20 UNION SELECT 2,21);
+}
+expect {
+    2
+}
+
+@setup rows
+test scalar-compound-values {
+    SELECT (VALUES(7),(8)),(SELECT 3 UNION ALL VALUES(4));
+}
+expect {
+    7|3
+}
+
+@setup rows
+test scalar-compound-aggregate {
+    SELECT a,(SELECT count(*) FROM o WHERE x=t.a UNION ALL SELECT 50) FROM t ORDER BY a;
+}
+expect {
+    1|2
+    2|0
+    3|1
+}
+
+@setup rows
+test scalar-compound-having {
+    SELECT a,count(*) FROM t GROUP BY a HAVING (SELECT y FROM o WHERE x=t.a UNION ALL SELECT 0)>5 ORDER BY a;
+}
+expect {
+    3|1
+}
+
+@setup rows
+test scalar-compound-nested {
+    SELECT a,(SELECT (SELECT y FROM o WHERE x=t.a UNION SELECT 100) UNION SELECT 200) FROM t ORDER BY a;
+}
+expect {
+    1|5
+    2|100
+    3|7
+}
+
+@setup rows
+test scalar-compound-with {
+    SELECT a,(WITH c AS (SELECT t.a+1 AS z) SELECT z FROM c UNION SELECT 9) FROM t ORDER BY a;
+}
+expect {
+    1|2
+    2|3
+    3|4
+}
+
+@setup rows
+test scalar-compound-affinity {
+    SELECT a FROM t WHERE '2'=(SELECT a FROM t WHERE a=2 UNION SELECT a FROM t WHERE a=3) ORDER BY a;
+}
+expect {
+    1
+    2
+    3
+}
+
+@setup rows
+test scalar-compound-twice {
+    SELECT a,(SELECT 2 UNION SELECT a),(SELECT 2 UNION SELECT a) FROM t ORDER BY a;
+}
+expect {
+    1|1|1
+    2|2|2
+    3|2|2
+}
+
+@setup rows
+test scalar-compound-in-expression {
+    SELECT a+(SELECT y FROM o WHERE x=t.a UNION SELECT 1) FROM t ORDER BY a;
+}
+expect {
+    2
+    3
+    4
+}
+
+@setup rows
+test scalar-compound-limit-with-aggregate {
+    SELECT count(*) FROM o UNION ALL SELECT 50 LIMIT 1;
+}
+expect {
+    3
+}
+
+@setup rows
+test scalar-compound-limit-with-aggregates {
+    SELECT count(*) FROM o UNION ALL SELECT max(a) FROM t UNION ALL SELECT 7 LIMIT 2;
+}
+expect {
+    3
+    3
+}
+
+@setup rows
+test scalar-compound-limit-with-sum {
+    SELECT sum(y) FROM o UNION ALL SELECT 50 LIMIT 1;
+}
+expect {
+    18
+}
+
+@setup rows
+test scalar-compound-limit-count-last {
+    SELECT 50 UNION ALL SELECT count(*) FROM o UNION ALL SELECT 7 LIMIT 2;
+}
+expect {
+    50
+    3
+}
+
+@setup rows
+test scalar-compound-limit-count-without-rows {
+    SELECT count(*) FROM o WHERE x>90 UNION ALL SELECT 50 LIMIT 1;
+}
+expect {
+    0
+}
+
+@setup rows
+test scalar-compound-limit-skips-false-having {
+    SELECT count(*) FROM o HAVING count(*)>90 UNION ALL SELECT 50 UNION ALL SELECT 51 LIMIT 1;
+}
+expect {
+    50
+}
+
+@setup rows
+test scalar-compound-limit-zero-with-aggregate {
+    SELECT count(*) FROM o UNION ALL SELECT 50 LIMIT 0;
+}
+expect {
+}
+
+@setup rows
+test scalar-compound-offset-with-aggregate {
+    SELECT count(*) FROM o UNION ALL SELECT 50 LIMIT 1 OFFSET 1;
+}
+expect {
+    50
+}
+
+@setup rows
+test scalar-compound-offset-with-aggregates {
+    SELECT count(*) FROM o UNION ALL SELECT max(a)+1 FROM t UNION ALL SELECT 7 LIMIT 1 OFFSET 2;
+}
+expect {
+    7
+}
+
+@setup rows
+test scalar-compound-from-limit-with-aggregate {
+    SELECT * FROM (SELECT count(*) FROM o UNION ALL SELECT 50 LIMIT 1);
+}
+expect {
+    3
+}
+
+@setup rows
+test scalar-compound-exists {
+    SELECT a FROM t WHERE EXISTS(SELECT 1 FROM o WHERE x=t.a UNION SELECT 1 FROM o WHERE x=t.a+1) ORDER BY a;
+}
+expect {
+    1
+    2
+    3
+}
+
+@setup rows
+test scalar-compound-exists-union-all {
+    SELECT a FROM t WHERE EXISTS(SELECT 1 FROM o WHERE x=t.a UNION ALL SELECT 1 FROM t AS u WHERE u.a=t.a AND u.a=2) ORDER BY a;
+}
+expect {
+    1
+    2
+    3
+}
+
+@setup rows
+test scalar-compound-not-exists {
+    SELECT a FROM t WHERE NOT EXISTS(SELECT x FROM o WHERE x=t.a INTERSECT SELECT 1) ORDER BY a;
+}
+expect {
+    2
+    3
+}
+
+@setup rows
+test scalar-compound-exists-except {
+    SELECT a FROM t WHERE EXISTS(SELECT x FROM o WHERE x=t.a EXCEPT SELECT 1) ORDER BY a;
+}
+expect {
+    3
+}
+
+@setup rows
+test scalar-compound-exists-offset {
+    SELECT a FROM t WHERE EXISTS(SELECT y FROM o WHERE x=t.a UNION ALL SELECT 1 LIMIT 1 OFFSET 2) ORDER BY a;
+}
+expect {
+    1
+}
+
+@setup rows
+test scalar-compound-exists-order-by {
+    SELECT EXISTS(SELECT 1 UNION SELECT 2 ORDER BY 1),EXISTS(SELECT 1 UNION ALL SELECT 2 LIMIT 0);
+}
+expect {
+    1|0
+}

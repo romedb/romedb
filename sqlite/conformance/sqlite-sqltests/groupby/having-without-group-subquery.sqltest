@@ -1,0 +1,89 @@
+@database :memory:
+
+# HAVING without GROUP BY sees the one group of all rows. Its subqueries can read the outer table.
+
+setup rows {
+    CREATE TABLE t(a INTEGER, b INTEGER, s TEXT);
+    CREATE TABLE o(x INTEGER, y INTEGER);
+    INSERT INTO t VALUES(1,10,'one'),(2,20,'two'),(3,30,'three');
+    INSERT INTO o VALUES(1,5),(1,6),(3,7);
+}
+
+@setup rows
+test having-without-group-exists {
+    SELECT count(*) FROM t WHERE a=3 HAVING EXISTS(SELECT 1 FROM o WHERE x=t.a);
+}
+expect {
+    1
+}
+
+@setup rows
+test having-without-group-exists-false {
+    SELECT count(*) FROM t WHERE a=2 HAVING EXISTS(SELECT 1 FROM o WHERE x=t.a);
+}
+expect {
+}
+
+@setup rows
+test having-without-group-max-row {
+    SELECT max(a) FROM t HAVING (SELECT y FROM o WHERE x=t.a)=7;
+}
+expect {
+    3
+}
+
+@setup rows
+test having-without-group-min-row {
+    SELECT min(a) FROM t HAVING (SELECT max(y) FROM o WHERE x=t.a)=6;
+}
+expect {
+    1
+}
+
+@setup rows
+test having-without-group-in {
+    SELECT count(*) FROM t WHERE a=1 HAVING t.a IN (SELECT x FROM o WHERE y=t.a+4);
+}
+expect {
+    1
+}
+
+@setup rows
+test having-without-group-union {
+    SELECT count(*) FROM t WHERE a=1 HAVING (SELECT y FROM o WHERE x=t.a UNION SELECT 9)=5;
+}
+expect {
+    1
+}
+
+@setup rows
+test having-without-group-no-rows {
+    SELECT count(*) FROM t WHERE a=9 HAVING NOT EXISTS(SELECT 1 FROM o WHERE x=t.a);
+}
+expect {
+    0
+}
+
+@setup rows
+test having-without-group-no-rows-null {
+    SELECT count(*) FROM t WHERE a=9 HAVING (SELECT t.a) IS NULL;
+}
+expect {
+    0
+}
+
+@setup rows
+test having-without-group-selected {
+    SELECT a,count(*) FROM t WHERE a=3 HAVING EXISTS(SELECT 1 FROM o WHERE x=t.a);
+}
+expect {
+    3|1
+}
+
+@setup rows
+test having-without-group-uncorrelated {
+    SELECT sum(b) FROM t HAVING sum(b)>(SELECT min(y) FROM o);
+}
+expect {
+    60
+}

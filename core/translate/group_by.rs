@@ -11,7 +11,7 @@ use super::{
 };
 use crate::function::{AccumulatorFunc, AggFunc};
 use crate::translate::{
-    aggregation::{translate_aggregation_step, AggArgumentSource},
+    aggregation::{translate_aggregation_step, AggArgumentSource, ColumnSourceRow},
     order_by::{custom_type_comparator, sorter_insert, EmitOrderBy},
     plan::{Aggregate, NonFromClauseSubquery},
     subquery::emit_non_from_clause_subqueries_for_phase,
@@ -112,6 +112,13 @@ impl EmitGroupBy {
             order_by,
         )?;
 
+        let has_columns_outside_keys = t_ctx.non_aggregate_expressions.len() > group_by.exprs.len();
+        if has_columns_outside_keys {
+            t_ctx.column_source_row =
+                ColumnSourceRow::index_of_only_min_or_max(plan, &t_ctx.resolver)
+                    .map(|index| ColumnSourceRow::new(program, index));
+        }
+
         let label_subrtn_acc_output = program.allocate_label();
         let label_group_by_end_without_emitting_row = program.allocate_label();
         let label_acc_indicator_set_flag_true = program.allocate_label();
@@ -191,20 +198,25 @@ impl EmitGroupBy {
                 })
                 .try_collect()?;
 
-            let group_table = plan_group_table(
-                program,
-                group_by,
-                plan,
-                plan.limit.is_some() || t_ctx.limit_ctx.is_some(),
-                &order_collations_nulls,
-                &comparators,
-                GroupTableRegisters {
-                    row_start: reg_group_by_source_cols_start,
-                    row_count: t_ctx.non_aggregate_expressions.len(),
-                    acc_start: t_ctx.reg_agg_start.unwrap_or(reg_non_aggregate_exprs_acc),
-                    group: reg_group_by_source_cols_start + column_count - 1,
-                },
-            );
+            // The group table keeps the columns of the first row only.
+            let group_table = if t_ctx.column_source_row.is_some() {
+                None
+            } else {
+                plan_group_table(
+                    program,
+                    group_by,
+                    plan,
+                    plan.limit.is_some() || t_ctx.limit_ctx.is_some(),
+                    &order_collations_nulls,
+                    &comparators,
+                    GroupTableRegisters {
+                        row_start: reg_group_by_source_cols_start,
+                        row_count: t_ctx.non_aggregate_expressions.len(),
+                        acc_start: t_ctx.reg_agg_start.unwrap_or(reg_non_aggregate_exprs_acc),
+                        group: reg_group_by_source_cols_start + column_count - 1,
+                    },
+                )
+            };
             if let Some(data) = &group_table {
                 program.emit_insn(Insn::GroupTableOpen {
                     data: Box::new(data.clone()),
@@ -894,6 +906,9 @@ pub fn group_by_process_single_group(
 
     // Process each aggregate function for the current row
     program.preassign_label_to_next_insn(labels.label_grouping_agg_step);
+    if let Some(source_row) = &t_ctx.column_source_row {
+        source_row.start_row(program, registers.reg_data_in_acc_flag);
+    }
 
     match &row_source {
         GroupByRowSource::Sorter {
@@ -964,6 +979,8 @@ pub fn group_by_process_single_group(
 
                 let agg_arg_source =
                     AggArgumentSource::new_from_expression(&agg.func, &agg.args, &agg.distinctness);
+                let agg_arg_source =
+                    agg_arg_source.after_comparing(program, t_ctx, plan, i, agg)?;
                 translate_aggregation_step(
                     program,
                     &plan.table_references,
@@ -1020,6 +1037,8 @@ pub fn group_by_process_single_group(
                 let start_reg_aggs = start_reg_src + t_ctx.non_aggregate_expressions.len();
                 let agg_arg_source =
                     AggArgumentSource::new_from_registers(start_reg_aggs + offset, agg);
+                let agg_arg_source =
+                    agg_arg_source.after_comparing(program, t_ctx, plan, i, agg)?;
                 translate_aggregation_step(
                     program,
                     &plan.table_references,
@@ -1050,11 +1069,16 @@ pub fn group_by_process_single_group(
         program.offset(),
         "don't emit group columns if continuing existing group",
     );
-    program.emit_insn(Insn::If {
-        target_pc: labels.label_acc_indicator_set_flag_true,
-        reg: registers.reg_data_in_acc_flag,
-        jump_if_null: false,
-    });
+    match &t_ctx.column_source_row {
+        Some(source_row) => {
+            source_row.skip_row_unless_taken(program, labels.label_acc_indicator_set_flag_true)
+        }
+        None => program.emit_insn(Insn::If {
+            target_pc: labels.label_acc_indicator_set_flag_true,
+            reg: registers.reg_data_in_acc_flag,
+            jump_if_null: false,
+        }),
+    }
 
     // Read non-aggregate columns from the current row
     match row_source {

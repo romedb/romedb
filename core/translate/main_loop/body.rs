@@ -322,15 +322,23 @@ fn emit_loop_source<'a>(
             // a more complex expression. Some examples: length(sum(x)), sum(x) + avg(y), sum(x) + 1, etc.
             // The result of those more complex expressions depends on the final result of the aggregate, so we don't translate the complete expressions here.
             // Instead, we accumulate the intermediate results of all aggreagates, and evaluate any expressions that do not contain aggregates.
+            if let (Some(source_row), Some(flag)) =
+                (&t_ctx.column_source_row, t_ctx.reg_nonagg_emit_once_flag)
+            {
+                source_row.start_row(program, flag);
+            }
             emit_aggregate_steps(program, t_ctx, plan, start_reg)?;
 
             let label_emit_nonagg_only_once = if let Some(flag) = t_ctx.reg_nonagg_emit_once_flag {
                 let if_label = program.allocate_label();
-                program.emit_insn(Insn::If {
-                    reg: flag,
-                    target_pc: if_label,
-                    jump_if_null: false,
-                });
+                match &t_ctx.column_source_row {
+                    Some(source_row) => source_row.skip_row_unless_taken(program, if_label),
+                    None => program.emit_insn(Insn::If {
+                        reg: flag,
+                        target_pc: if_label,
+                        jump_if_null: false,
+                    }),
+                }
                 Some(if_label)
             } else {
                 None
@@ -361,44 +369,24 @@ fn emit_loop_source<'a>(
                 )?;
             }
 
-            // For result columns that contain aggregates but also reference
-            // non-aggregate columns (e.g. CASE WHEN SUM(1) THEN a ELSE b END),
-            // pre-read those column references while the cursor is still valid.
-            // They are cached in expr_to_reg_cache so that when the full
-            // expression is evaluated after AggFinal, translate_expr finds
-            // the cached values instead of reading from the exhausted cursor.
-            for rc in plan
-                .result_columns
-                .iter()
-                .filter(|rc| rc.contains_aggregates)
-            {
-                walk_expr(&rc.expr, &mut |expr: &Expr| -> Result<WalkControl> {
-                    match expr {
-                        Expr::Column { .. } | Expr::RowId { .. } => {
-                            let reg = program.alloc_register();
-                            translate_expr(
-                                program,
-                                Some(&plan.table_references),
-                                expr,
-                                reg,
-                                &t_ctx.resolver,
-                            )?;
-                            t_ctx.resolver.cache_scalar_expr_reg(
-                                Cow::Owned(expr.clone()),
-                                reg,
-                                false,
-                                &plan.table_references,
-                            )?;
-                            Ok(WalkControl::SkipChildren)
-                        }
-                        _ => {
-                            if plan.aggregates.iter().any(|a| a.original_expr == *expr) {
-                                return Ok(WalkControl::SkipChildren);
-                            }
-                            Ok(WalkControl::Continue)
-                        }
-                    }
-                })?;
+            // HAVING, subqueries and expressions with aggregates run after the last row.
+            // They find these columns in expr_to_reg_cache.
+            for (column, reg) in &t_ctx.columns_after_aggregation {
+                translate_expr(
+                    program,
+                    Some(&plan.table_references),
+                    column,
+                    *reg,
+                    &t_ctx.resolver,
+                )?;
+            }
+            for (column, reg) in t_ctx.columns_after_aggregation.clone() {
+                t_ctx.resolver.cache_scalar_expr_reg(
+                    Cow::Owned(column),
+                    reg,
+                    false,
+                    &plan.table_references,
+                )?;
             }
 
             if let Some(label) = label_emit_nonagg_only_once {
@@ -475,10 +463,13 @@ fn emit_aggregate_steps(
             None
         };
 
+        let argument =
+            AggArgumentSource::new_from_expression(&agg.func, &agg.args, &agg.distinctness);
+        let argument = argument.after_comparing(program, t_ctx, plan, i, agg)?;
         translate_aggregation_step(
             program,
             &plan.table_references,
-            AggArgumentSource::new_from_expression(&agg.func, &agg.args, &agg.distinctness),
+            argument,
             reg,
             &t_ctx.resolver,
             agg.fraction_reg,

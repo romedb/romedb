@@ -5,8 +5,7 @@
 # parse time; the query planner now threads compound selects through the IN
 # subquery code path.
 #
-# EXISTS and scalar (RowValue) subqueries still reject compound selects at
-# parse time and are intentionally not covered here.
+# EXISTS and scalar subqueries are in compound_select_as_value.sqltest.
 
 setup fruits {
     CREATE TABLE fruit (id INTEGER PRIMARY KEY, name TEXT);
