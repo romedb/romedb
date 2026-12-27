@@ -7,7 +7,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 
 const PACKAGE_FILES = [
-  'LICENSE.md', 'README.md', 'client-internal.cjs', 'client.cjs', 'client.d.ts', 'client.mjs', 'files.cjs', 'files.mjs', 'package.json',
+  'LICENSE.md', 'README.md', 'client-internal.cjs', 'client.cjs', 'client.d.ts', 'client.mjs', 'file-source.cjs', 'files.cjs', 'files.mjs', 'package.json',
   'request-journal.cjs', 'uploads.cjs', 'uploads.d.ts', 'uploads.mjs', 'values.cjs', 'values.d.ts', 'values.mjs',
 ];
 const supplied = process.env.ROMEDB_CLIENT_TARBALL;
