@@ -1,7 +1,7 @@
 {
   "name": "@romedb/node",
   "version": "0.2.46",
-  "description": "RomeDB for Node.js: the embedded database (Linux x64 native addon) and a Web-API client for romedb serve and RomeDB Cloud",
+  "description": "RomeDB for Node.js: the embedded database for Linux, macOS and Windows, and a Web-API client for romedb serve and RomeDB Cloud",
   "main": "index.cjs",
   "types": "index.d.ts",
   "exports": {
@@ -21,6 +21,11 @@
   },
   "dependencies": {
     "@romedb/client": "0.2.46"
+  },
+  "optionalDependencies": {
+    "@romedb/node-darwin-arm64": "npm:@romedb/node@0.2.46-darwin-arm64",
+    "@romedb/node-linux-arm64": "npm:@romedb/node@0.2.46-linux-arm64",
+    "@romedb/node-win32-x64": "npm:@romedb/node@0.2.46-win32-x64"
   },
   "devDependencies": {
     "typescript": "5.8.3"

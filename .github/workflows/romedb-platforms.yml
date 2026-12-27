@@ -1,0 +1,101 @@
+name: RomeDB for macOS, Windows and Linux ARM64
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/romedb-platforms.yml
+      - romedb/release.json
+      - romedb/scripts/pack-platform.py
+      - romedb/scripts/check-platform-package.mjs
+      - romedb/bindings/node/native.cjs
+permissions:
+  contents: read
+concurrency:
+  group: romedb-platforms-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    name: Build for ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: darwin-arm64, runner: macos-15, target: aarch64-apple-darwin }
+          # The oldest runner, so the build works with glibc 2.35 and later.
+          - { system: linux-arm64, runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { system: win32-x64, runner: ubuntu-24.04, target: x86_64-pc-windows-gnullvm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.89 --profile minimal
+          rustup target add --toolchain 1.89 ${{ matrix.target }}
+      - name: Set up the Windows compiler
+        if: matrix.system == 'win32-x64'
+        run: romedb/scripts/set-up-windows-build.sh "$RUNNER_TEMP/windows"
+      - name: Build
+        run: cargo build --locked --profile romedb-production -p romedb-node -p romedb-cli
+      - name: Strip and pack
+        run: |
+          build="target/${{ matrix.target }}/romedb-production"
+          licenses=()
+          case "${{ matrix.system }}" in
+            darwin-arm64) strip -S "$build/libromedb_node.dylib" "$build/romedb"
+              codesign --force --sign - "$build/libromedb_node.dylib" "$build/romedb" ;;
+            linux-arm64) strip --strip-debug "$build/libromedb_node.so" "$build/romedb" ;;
+            win32-x64) llvm-strip --strip-debug "$build/romedb_node.dll" "$build/romedb.exe"
+              licenses=(--license "$RUNNER_TEMP/windows/llvm-mingw/LICENSE.TXT") ;;
+          esac
+          python3 romedb/scripts/pack-platform.py ${{ matrix.target }} "$build" packed ${licenses[@]+"${licenses[@]}"}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.system }}
+          path: packed/*
+          if-no-files-found: error
+          compression-level: 0
+  test:
+    name: Test on ${{ matrix.system }} with Node ${{ matrix.node }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [darwin-arm64, linux-arm64, win32-x64]
+        node: ['22.12.0', '24.19.0']
+        include:
+          - { system: darwin-arm64, runner: macos-15 }
+          - { system: linux-arm64, runner: ubuntu-22.04-arm }
+          - { system: win32-x64, runner: windows-2025 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ matrix.system }}
+          path: packed
+      - name: Install the packages and run them
+        run: node romedb/scripts/check-platform-package.mjs packed
+      - name: Node package tests
+        run: |
+          cd romedb/bindings/node
+          tar -xzf ../../../packed/romedb-node-${{ matrix.system }}-*.tgz --strip-components=1 package/romedb.node
+          node -e "
+            const fs = require('fs');
+            fs.mkdirSync('node_modules/@romedb', { recursive: true });
+            fs.symlinkSync(require('path').resolve('../client'), 'node_modules/@romedb/client', 'junction');"
+          node --test --test-concurrency=2 test.cjs client-native.test.cjs embedded-client.test.cjs shared-classes.test.cjs

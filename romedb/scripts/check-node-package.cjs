@@ -35,8 +35,8 @@ try {
   const consumer = path.join(temporary, 'consumer');
   fs.mkdirSync(consumer);
   fs.writeFileSync(path.join(consumer, 'package.json'), JSON.stringify({ name: 'romedb-package-smoke', version: '0.0.0', private: true }));
-  // @romedb/client of this release is not on npm yet.
-  fs.writeFileSync(path.join(consumer, 'pnpm-workspace.yaml'), `overrides:\n  '@romedb/client': file:${clientTarball}\n`);
+  // @romedb/client and the builds for other systems are not on npm yet.
+  fs.writeFileSync(path.join(consumer, 'pnpm-workspace.yaml'), `overrides:\n  '@romedb/client': file:${clientTarball}\n${['darwin-arm64', 'linux-arm64', 'win32-x64'].map(system => `  '@romedb/node-${system}': '-'\n`).join('')}`);
   run(pnpm, ['add', '--offline', '--ignore-scripts', supplied || generated], consumer);
   fs.writeFileSync(path.join(consumer, 'remote-smoke.cjs'), `
 const assert = require('node:assert/strict');

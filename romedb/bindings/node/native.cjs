@@ -7,14 +7,26 @@ if (nodeMajor < minimumNodeMajor) {
   throw error;
 }
 try {
-  module.exports = require('./romedb.node');
+  module.exports = loadAddon();
 } catch (cause) {
   const error = new Error(
     `RomeDB could not load its native addon for ${process.platform}/${process.arch} on Node ${process.versions.node}. ` +
-    'Use an addon built for this platform; for a source checkout, run romedb/scripts/check-node.sh from the repository root. ' +
+    'RomeDB has builds for Linux x64, Linux ARM64 (with glibc), macOS on Apple silicon and Windows x64. ' +
+    'Install the package on the system that runs it, with optional dependencies; for a source checkout, run romedb/scripts/check-node.sh from the repository root. ' +
     'See the package README for supported build and installation instructions.',
     { cause },
   );
   error.code = 'RDB_NATIVE_LOAD';
   throw error;
+}
+
+function loadAddon() {
+  const systemPackage = `@romedb/node-${process.platform}-${process.arch}`;
+  let path;
+  try {
+    path = require.resolve(`${systemPackage}/romedb.node`);
+  } catch {
+    path = './romedb.node';
+  }
+  return require(path);
 }
