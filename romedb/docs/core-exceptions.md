@@ -7,6 +7,48 @@ below tracks upstream replacement candidates; no patch is removed from the
 existing pinned engine merely because a newer upstream revision contains a fix.
 No automatic removal or periodic monitoring is configured.
 
+## Columns beside one min() or max() come from its row (2026-12-27)
+
+SQLite documents that a column outside aggregates takes its value from the row with the smallest
+or largest value when the query has exactly one `min()` or `max()`. The engine took the first row
+of each group, so "the latest post of each author" gave the title of another post.
+`ColumnSourceRow` in `core/translate/aggregation.rs` now decides for each row whether the columns
+take their values from it, with and without `GROUP BY`. Such a query does not use the in-memory
+`GroupTable`, which keeps the columns of the first row.
+
+Without `GROUP BY`, `HAVING` read its columns after the last row, where they are NULL. Those
+columns, and the ones that subqueries read there, are now kept in
+`TranslateCtx::columns_after_aggregation`.
+
+Keep this exception until upstream returns the same values as SQLite. The regressions are in
+`sqlite/conformance/sqlite-sqltests/groupby/columns-from-min-max-row.sqltest` and
+`having-without-group-subquery.sqltest` in the same folder.
+
+## UNION, INTERSECT and EXCEPT as one value and in EXISTS (2026-12-27)
+
+`(SELECT ... UNION SELECT ...)` as a value and in `EXISTS` was refused. `get_subquery_parser` in
+`core/translate/subquery.rs` now accepts it, and each part writes its row where a plain subquery
+does. `LIMIT` and `OFFSET` of a `UNION ALL` also count the row of a part that has aggregates and
+no `GROUP BY` (`emit_ungrouped_aggregation`; such a part does not use `emit_simple_count`).
+Before, `LIMIT 1` could return two rows.
+
+Keep this exception until upstream accepts these queries. The regressions are in
+`sqlite/conformance/sqlite-sqltests/subquery/compound_select_as_value.sqltest`.
+
+## Commits write into space that the MVCC log already has (2026-12-27)
+
+Each commit made the log file longer, so its sync wrote the data and the new file size: two
+flushes of the disk. With `Connection::set_mvcc_log_writes_zeros_ahead`, a small commit that
+reaches the end of the file also writes 64 KiB to 1 MiB of zeros, and the next commits write over
+them. Recovery stops at the zeros as at a torn tail, so earlier versions read such a file too.
+On Linux, `core/io/unix.rs` syncs with `fdatasync`, which leaves out the file times.
+
+It is off by default. `Database::open_mvcc` and `create_mvcc` turn it on. RomeDB Cloud uses the
+file size as the end of the log and opens databases in another way, so it must stay off there.
+
+Keep this exception until upstream does not change the log size at each commit. The regressions
+are the `zeros` tests in `core/mvcc/persistent_storage/logical_log.rs`.
+
 ## Subqueries after grouping read columns that are not selected (2026-12-26)
 
 A subquery in `HAVING` or `ORDER BY` of a grouped query runs once per group, after the rows were

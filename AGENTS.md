@@ -250,7 +250,14 @@ estimate passes the limit stops with an interrupt before COMMIT, like the mutati
 Keep it until upstream can limit the log size of a transaction before its commit; the
 register has the regressions.
 
-Newest patch (2026-12-26): **subqueries after grouping read columns that are not selected**,
+Newest patches (2026-12-27): **columns beside one min() or max() come from its row**
+(`ColumnSourceRow` in `core/translate/aggregation.rs`), **UNION queries as one value and in
+EXISTS** (`get_subquery_parser` in `core/translate/subquery.rs`) and **commits write into space
+that the MVCC log already has** (`zeros_to_write_after` in
+`core/mvcc/persistent_storage/logical_log.rs`, off for RomeDB Cloud). The register has the
+reasons and the regressions.
+
+Newer patch (2026-12-26): **subqueries after grouping read columns that are not selected**,
 `find_columns_read_by_grouped_output_subqueries` in `core/translate/plan.rs` and
 `Resolver::columns_of_group` in `core/translate/emitter/mod.rs`. `HAVING EXISTS(...)` found no
 groups when its subquery read a column that the query does not select. The register has the

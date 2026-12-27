@@ -18,7 +18,7 @@ use crate::{
     schema::{BTreeCharacteristics, BTreeTable, Column, Index, IndexColumn, Table},
     translate::{
         collate::get_collseq_from_expr,
-        compound_select::emit_program_for_compound_select,
+        compound_select::{emit_program_for_compound_select, set_select_plan_destination},
         emitter::select::{
             emit_materialized_build_inputs, emit_program_for_select,
             emit_program_for_select_with_resolver, emit_query,
@@ -30,10 +30,10 @@ use crate::{
         expr::{get_expr_affinity, unwrap_parens, walk_expr, walk_expr_mut, WalkControl},
         optimizer::optimize_select_plan,
         plan::{
-            plan_has_outer_scope_dependency, plan_is_correlated,
-            select_plan_has_outer_scope_dependency, ColumnUsedMask, EvalAt, JoinOrderMember,
-            JoinedTable, NonFromClauseSubquery, OuterQueryReference, Plan, SubqueryEvalPhase,
-            SubqueryOrigin, SubqueryPosition, SubqueryState, TableReferences, WhereTerm,
+            plan_has_outer_scope_dependency, plan_is_correlated, ColumnUsedMask, EvalAt,
+            JoinOrderMember, JoinedTable, NonFromClauseSubquery, OuterQueryReference, Plan,
+            SubqueryEvalPhase, SubqueryOrigin, SubqueryPosition, SubqueryState, TableReferences,
+            WhereTerm,
         },
         select::prepare_select_plan,
     },
@@ -316,7 +316,7 @@ pub fn plan_subqueries_from_select_plan(
                 connection,
                 SubqueryPosition::Having,
                 SubqueryOrigin::SelectHaving,
-                !group_by.exprs.is_empty(),
+                true,
                 &mut cse_map,
                 &mut same_query_map,
                 &[],
@@ -737,11 +737,7 @@ fn get_subquery_parser<'a>(
                     QueryDestination::ExistsSubqueryResult { result_reg },
                     connection,
                 )?;
-                let Plan::Select(mut plan) = plan else {
-                    crate::bail_parse_error!(
-                        "compound SELECT queries not supported yet in WHERE clause subqueries"
-                    );
-                };
+                let mut plan = plan;
                 // EXISTS only checks whether a row comes out, so ORDER BY and
                 // DISTINCT cannot change the result and SQLite drops them
                 // (select.c, "dropping superfluous ORDER BY"). Dropping them
@@ -751,19 +747,30 @@ fn get_subquery_parser<'a>(
                 // runtime (e.g. an integer overflow) must not fail the query.
                 // LIMIT and OFFSET stay: with DISTINCT gone they count plain
                 // rows, which matches SQLite.
-                plan.order_by.clear();
-                plan.distinctness = crate::translate::plan::Distinctness::NonDistinct;
-                let correlated = select_plan_has_outer_scope_dependency(&plan);
+                match &mut plan {
+                    Plan::Select(select) => {
+                        select.order_by.clear();
+                        select.distinctness = crate::translate::plan::Distinctness::NonDistinct;
+                    }
+                    Plan::CompoundSelect {
+                        order_by, limit, ..
+                    } => {
+                        *order_by = None;
+                        limit_to_one_row(limit);
+                    }
+                    _ => unreachable!("prepare_select_plan cannot return Delete/Update"),
+                }
+                let correlated = plan_has_outer_scope_dependency(&plan);
                 handle_unsupported_correlation(correlated, position, allow_correlated)?;
                 if !correlated || origin.is_write_statement() {
-                    optimize_select_plan(&mut plan, resolver)?;
+                    optimize_expression_subquery(&mut plan, resolver)?;
                 }
                 out_subqueries.push(NonFromClauseSubquery {
                     internal_id: subquery_id,
                     same_query: None,
                     query_type: subquery_type,
                     state: SubqueryState::Unevaluated {
-                        plan: Some(Box::new(Plan::Select(plan))),
+                        plan: Some(Box::new(plan)),
                     },
                     correlated,
                     origin,
@@ -829,50 +836,42 @@ fn get_subquery_parser<'a>(
                     QueryDestination::Unset,
                     connection,
                 )?;
-                let Plan::Select(mut plan) = plan else {
-                    crate::bail_parse_error!(
-                        "compound SELECT queries not supported yet in WHERE clause subqueries"
-                    );
-                };
-                let correlated = select_plan_has_outer_scope_dependency(&plan);
+                let mut plan = plan;
+                let correlated = plan_has_outer_scope_dependency(&plan);
                 handle_unsupported_correlation(correlated, position, allow_correlated)?;
                 if !correlated || origin.is_write_statement() {
-                    optimize_select_plan(&mut plan, resolver)?;
+                    optimize_expression_subquery(&mut plan, resolver)?;
                 }
-                let reg_count = plan.result_columns.len();
+                let result_columns = plan.select_result_columns();
+                let reg_count = result_columns.len();
                 let reg_start = program.alloc_registers(reg_count);
 
-                if reg_count == 1 {
-                    if let Some(result_col) = plan.result_columns.first() {
-                        let affinity =
-                            get_expr_affinity(&result_col.expr, Some(&plan.table_references), None);
-                        resolver
-                            .subquery_affinities
-                            .borrow_mut()
-                            .insert(subquery_id, affinity);
-                    }
+                if let [result_col] = result_columns {
+                    let affinity = get_expr_affinity(
+                        &result_col.expr,
+                        Some(plan.select_table_references()),
+                        None,
+                    );
+                    resolver
+                        .subquery_affinities
+                        .borrow_mut()
+                        .insert(subquery_id, affinity);
                 }
 
-                plan.query_destination = QueryDestination::RowValueSubqueryResult {
-                    result_reg_start: reg_start,
-                    num_regs: reg_count,
-                };
-
-                // Only inject LIMIT 1 if there's no existing limit, or the existing limit is > 1,
-                // If LIMIT 0, subquery should return no rows (NULL).
-                let limit = match &plan.limit {
-                    Some(expr) => match parse_signed_number(expr) {
-                        Ok(Value::Numeric(Numeric::Integer(v))) => !(0..=1).contains(&v),
-                        _ => true,
+                set_select_plan_destination(
+                    &mut plan,
+                    &QueryDestination::RowValueSubqueryResult {
+                        result_reg_start: reg_start,
+                        num_regs: reg_count,
                     },
-                    None => true,
-                };
-                if limit {
-                    // RowValue subqueries are satisfied after at most 1 row has been returned,
-                    // as they are used in comparisons with a scalar or a tuple of scalars like (x,y) = (SELECT ...) or x = (SELECT ...).
-                    plan.limit = Some(Box::new(ast::Expr::Literal(ast::Literal::Numeric(
-                        "1".to_string(),
-                    ))));
+                );
+
+                // RowValue subqueries are satisfied after at most 1 row has been returned,
+                // as they are used in comparisons with a scalar or a tuple of scalars like (x,y) = (SELECT ...) or x = (SELECT ...).
+                match &mut plan {
+                    Plan::Select(select) => limit_to_one_row(&mut select.limit),
+                    Plan::CompoundSelect { limit, .. } => limit_to_one_row(limit),
+                    _ => unreachable!("prepare_select_plan cannot return Delete/Update"),
                 }
 
                 let ast::Expr::SubqueryResult {
@@ -900,7 +899,7 @@ fn get_subquery_parser<'a>(
                         num_regs: reg_count,
                     },
                     state: SubqueryState::Unevaluated {
-                        plan: Some(Box::new(Plan::Select(plan))),
+                        plan: Some(Box::new(plan)),
                     },
                     correlated,
                     origin: effective_origin,
@@ -940,20 +939,7 @@ fn get_subquery_parser<'a>(
                 let correlated = plan_has_outer_scope_dependency(&plan);
                 handle_unsupported_correlation(correlated, position, allow_correlated)?;
                 if !correlated || origin.is_write_statement() {
-                    match &mut plan {
-                        Plan::Select(select_plan) => {
-                            optimize_select_plan(select_plan, resolver)?;
-                        }
-                        Plan::CompoundSelect {
-                            left, right_most, ..
-                        } => {
-                            optimize_select_plan(right_most, resolver)?;
-                            for (select_plan, _) in left.iter_mut() {
-                                optimize_select_plan(select_plan, resolver)?;
-                            }
-                        }
-                        _ => unreachable!("prepare_select_plan cannot return Delete/Update"),
-                    }
+                    optimize_expression_subquery(&mut plan, resolver)?;
                 }
                 let result_columns = plan.select_result_columns();
                 let table_references = plan.select_table_references();
@@ -1062,6 +1048,37 @@ fn get_subquery_parser<'a>(
             }
             _ => Ok(WalkControl::Continue),
         }
+    }
+}
+
+fn optimize_expression_subquery(plan: &mut Plan, resolver: &Resolver) -> Result<()> {
+    match plan {
+        Plan::Select(select) => optimize_select_plan(select, resolver),
+        Plan::CompoundSelect {
+            left, right_most, ..
+        } => {
+            optimize_select_plan(right_most, resolver)?;
+            for (select, _) in left.iter_mut() {
+                optimize_select_plan(select, resolver)?;
+            }
+            Ok(())
+        }
+        _ => unreachable!("prepare_select_plan cannot return Delete/Update"),
+    }
+}
+
+/// Keeps LIMIT 0 and LIMIT 1. With LIMIT 0 the subquery returns no rows.
+fn limit_to_one_row(limit: &mut Option<Box<ast::Expr>>) {
+    let has_small_limit = limit.as_ref().is_some_and(|expr| {
+        matches!(
+            parse_signed_number(expr),
+            Ok(Value::Numeric(Numeric::Integer(0..=1)))
+        )
+    });
+    if !has_small_limit {
+        *limit = Some(Box::new(ast::Expr::Literal(ast::Literal::Numeric(
+            "1".to_string(),
+        ))));
     }
 }
 
@@ -1658,6 +1675,8 @@ pub fn emit_from_clause_subquery(
                     meta_sort: None,
                     reg_agg_start: None,
                     reg_nonagg_emit_once_flag: None,
+                    column_source_row: None,
+                    columns_after_aggregation: Vec::new(),
                     reg_result_cols_start: None,
                     limit_ctx: None,
                     reg_offset: None,
@@ -1755,6 +1774,8 @@ fn emit_indexed_materialized_subquery(
                 meta_sort: None,
                 reg_agg_start: None,
                 reg_nonagg_emit_once_flag: None,
+                column_source_row: None,
+                columns_after_aggregation: Vec::new(),
                 reg_result_cols_start: None,
                 limit_ctx: None,
                 reg_offset: None,
@@ -1868,6 +1889,8 @@ fn emit_materialized_subquery_table(
                 meta_sort: None,
                 reg_agg_start: None,
                 reg_nonagg_emit_once_flag: None,
+                column_source_row: None,
+                columns_after_aggregation: Vec::new(),
                 reg_result_cols_start: None,
                 limit_ctx: None,
                 reg_offset: None,
@@ -2151,6 +2174,20 @@ fn assign_select_subquery_eval_phases(plan: &mut SelectPlan) {
         }
     }
 
+    let has_ungrouped_aggregates = !plan.aggregates.is_empty() && !has_grouped_output;
+    let mut subquery_ids_after_aggregation: Vec<ast::TableInternalId> = Vec::new();
+    if has_ungrouped_aggregates {
+        for expr in plan.expressions_after_aggregation() {
+            walk_expr(expr, &mut |e: &ast::Expr| -> Result<WalkControl> {
+                if let ast::Expr::SubqueryResult { subquery_id, .. } = e {
+                    subquery_ids_after_aggregation.push(*subquery_id);
+                }
+                Ok(WalkControl::Continue)
+            })
+            .expect("walking an expression with an infallible visitor cannot fail");
+        }
+    }
+
     let mut outer_aggregate_subquery_ids: Vec<ast::TableInternalId> = Vec::new();
     for subquery in plan.non_from_clause_subqueries.iter_mut() {
         // A subquery that reads an aggregate the outer query computes must run
@@ -2172,6 +2209,14 @@ fn assign_select_subquery_eval_phases(plan: &mut SelectPlan) {
                     && !aggregate_subquery_ids.contains(&subquery.internal_id) =>
             {
                 SubqueryEvalPhase::GroupedOutput
+            }
+            SubqueryOrigin::SelectHaving | SubqueryOrigin::SelectList
+                if has_ungrouped_aggregates
+                    && subquery.correlated
+                    && subquery_ids_after_aggregation.contains(&subquery.internal_id)
+                    && !aggregate_subquery_ids.contains(&subquery.internal_id) =>
+            {
+                SubqueryEvalPhase::UngroupedAggregateOutput
             }
             _ => subquery.origin.phase_floor(),
         };

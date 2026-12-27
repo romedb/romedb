@@ -463,7 +463,12 @@ impl File for UnixFile {
                     }
                 }
             }
-            #[cfg(not(target_vendor = "apple"))]
+            #[cfg(target_os = "linux")]
+            {
+                let _ = sync_type;
+                libc::fdatasync(self.file.as_raw_fd())
+            }
+            #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
             {
                 // FullFsync has no effect on non-Apple platforms
                 let _ = sync_type;

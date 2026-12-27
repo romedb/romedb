@@ -7,7 +7,8 @@ use crate::{
     translate::collate::CollationSeq,
     vdbe::{
         builder::ProgramBuilder,
-        insn::{AggStepData, HashDistinctData, Insn},
+        insn::{AggStepData, CmpInsFlags, HashDistinctData, Insn},
+        BranchOffset,
     },
     LimboError, Result,
 };
@@ -18,6 +19,7 @@ use super::{
         resolve_expr, translate_condition_expr, translate_expr, translate_expr_no_constant_opt,
         ConditionMetadata, NoConstantOptReason,
     },
+    order_by::custom_type_comparator,
     plan::{
         Aggregate, Distinctness, NonFromClauseSubquery, SelectPlan, SubqueryEvalPhase,
         TableReferences,
@@ -56,6 +58,12 @@ pub fn emit_ungrouped_aggregation<'a>(
         );
     }
     t_ctx.resolver.enable_expr_to_reg_cache();
+    let kept_columns = t_ctx
+        .columns_after_aggregation
+        .iter()
+        .map(|(column, _)| column.clone())
+        .collect::<Vec<_>>();
+    t_ctx.resolver.keep_columns_of_group(&kept_columns);
 
     // Subqueries that read an aggregate this query computes need the
     // aggregate's finalized register, so they must be emitted now — after
@@ -99,6 +107,10 @@ pub fn emit_ungrouped_aggregation<'a>(
         }
     }
 
+    let shares_limit_with_compound = t_ctx
+        .limit_ctx
+        .is_some_and(|limit| !limit.initialize_counter);
+
     // Handle OFFSET for ungrouped aggregates
     // Since we only have one result row, either skip it (offset > 0) or emit it
     if let Some(offset_reg) = t_ctx.reg_offset {
@@ -106,7 +118,7 @@ pub fn emit_ungrouped_aggregation<'a>(
         program.emit_insn(Insn::IfPos {
             reg: offset_reg,
             target_pc: end_label,
-            decrement_by: 0,
+            decrement_by: usize::from(shares_limit_with_compound),
         });
     }
 
@@ -176,7 +188,7 @@ pub fn emit_ungrouped_aggregation<'a>(
         program,
         &t_ctx.resolver,
         plan,
-        None,
+        shares_limit_with_compound.then_some(end_label),
         None,
         t_ctx.reg_nonagg_emit_once_flag,
         None, // we've already handled offset
@@ -194,6 +206,128 @@ pub fn emit_ungrouped_aggregation<'a>(
     program.preassign_label_to_next_insn(end_label);
 
     Ok(())
+}
+
+/// Decides for each row whether the columns outside aggregates take their values from it.
+///
+/// The first row of a group gives the values. With exactly one `min` or `max`, the first row
+/// that has the smallest or largest value gives them, as in SQLite.
+#[derive(Debug, Clone)]
+pub struct ColumnSourceRow {
+    min_or_max: usize,
+    best_reg: usize,
+    take_reg: usize,
+}
+
+impl ColumnSourceRow {
+    pub fn index_of_only_min_or_max(plan: &SelectPlan, resolver: &Resolver) -> Option<usize> {
+        let mut candidates = plan.aggregates.iter().enumerate().filter(|(_, aggregate)| {
+            matches!(aggregate.func, AggFunc::Min | AggFunc::Max) && aggregate.args.len() == 1
+        });
+        let (index, aggregate) = candidates.next()?;
+        let has_custom_order = custom_type_comparator(
+            &aggregate.args[0],
+            &plan.table_references,
+            resolver.schema(),
+        )
+        .is_some();
+        (candidates.next().is_none() && !has_custom_order).then_some(index)
+    }
+
+    pub fn new(program: &mut ProgramBuilder, min_or_max: usize) -> Self {
+        Self {
+            min_or_max,
+            best_reg: program.alloc_register(),
+            take_reg: program.alloc_register(),
+        }
+    }
+
+    pub fn start_row(&self, program: &mut ProgramBuilder, reg_group_has_row: usize) {
+        let label_not_first = program.allocate_label();
+        program.emit_int(0, self.take_reg);
+        program.emit_insn(Insn::If {
+            reg: reg_group_has_row,
+            target_pc: label_not_first,
+            jump_if_null: false,
+        });
+        program.emit_int(1, self.take_reg);
+        program.emit_insn(Insn::Null {
+            dest: self.best_reg,
+            dest_end: None,
+        });
+        program.preassign_label_to_next_insn(label_not_first);
+    }
+
+    /// Returns the register with the argument when `index` is the `min` or `max`.
+    fn compare_argument(
+        &self,
+        program: &mut ProgramBuilder,
+        plan: &SelectPlan,
+        resolver: &Resolver,
+        index: usize,
+        argument: &AggArgumentSource<'_>,
+    ) -> Result<Option<usize>> {
+        if index != self.min_or_max {
+            return Ok(None);
+        }
+        let aggregate = &plan.aggregates[index];
+        let value_reg = argument.translate(program, &plan.table_references, resolver, 0)?;
+        let label_has_value = program.allocate_label();
+        let label_take = program.allocate_label();
+        let label_done = program.allocate_label();
+        program.emit_insn(Insn::NotNull {
+            reg: value_reg,
+            target_pc: label_has_value,
+        });
+        program.emit_insn(Insn::NotNull {
+            reg: self.best_reg,
+            target_pc: label_done,
+        });
+        program.emit_insn(Insn::Goto {
+            target_pc: label_take,
+        });
+        program.preassign_label_to_next_insn(label_has_value);
+        program.emit_insn(Insn::IsNull {
+            reg: self.best_reg,
+            target_pc: label_take,
+        });
+        let (lhs, rhs) = if matches!(aggregate.func, AggFunc::Max) {
+            (value_reg, self.best_reg)
+        } else {
+            (self.best_reg, value_reg)
+        };
+        program.emit_insn(Insn::Gt {
+            lhs,
+            rhs,
+            target_pc: label_take,
+            flags: CmpInsFlags::default(),
+            collation: Some(agg_arg_collation(
+                &plan.table_references,
+                &aggregate.args[0],
+                resolver,
+            )),
+        });
+        program.emit_insn(Insn::Goto {
+            target_pc: label_done,
+        });
+        program.preassign_label_to_next_insn(label_take);
+        program.emit_insn(Insn::Copy {
+            src_reg: value_reg,
+            dst_reg: self.best_reg,
+            extra_amount: 0,
+        });
+        program.emit_int(1, self.take_reg);
+        program.preassign_label_to_next_insn(label_done);
+        Ok(Some(value_reg))
+    }
+
+    pub fn skip_row_unless_taken(&self, program: &mut ProgramBuilder, target_pc: BranchOffset) {
+        program.emit_insn(Insn::IfNot {
+            reg: self.take_reg,
+            target_pc,
+            jump_if_null: true,
+        });
+    }
 }
 
 /// Resolves the collation a comparison-based aggregate uses for its argument
@@ -289,6 +423,25 @@ impl<'a> AggArgumentSource<'a> {
             args,
             distinctness,
         }
+    }
+
+    /// Compares the argument first when it decides which row gives the other columns.
+    pub fn after_comparing(
+        self,
+        program: &mut ProgramBuilder,
+        t_ctx: &TranslateCtx,
+        plan: &SelectPlan,
+        index: usize,
+        aggregate: &'a Aggregate,
+    ) -> Result<Self> {
+        let Some(source_row) = &t_ctx.column_source_row else {
+            return Ok(self);
+        };
+        let compared = source_row.compare_argument(program, plan, &t_ctx.resolver, index, &self)?;
+        Ok(match compared {
+            Some(value_reg) => Self::new_from_registers(value_reg, aggregate),
+            None => self,
+        })
     }
 
     pub fn distinctness(&self) -> &Distinctness {

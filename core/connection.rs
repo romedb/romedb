@@ -5499,6 +5499,18 @@ impl Connection {
         }
     }
 
+    /// Let commits write into space that the MVCC log file already has. A sync then writes the
+    /// data only, and not a new file size too. The log file ends with zeros while this is on.
+    pub fn set_mvcc_log_writes_zeros_ahead(&self, enabled: bool) -> Result<()> {
+        match self.db.get_mv_store().as_ref() {
+            Some(mv_store) => {
+                mv_store.set_log_writes_zeros_ahead(enabled);
+                Ok(())
+            }
+            None => Err(LimboError::InternalError("MVCC not enabled".into())),
+        }
+    }
+
     pub(crate) fn mvcc_checkpoint_threshold(&self) -> Result<i64> {
         match self.db.get_mv_store().as_ref() {
             Some(mv_store) => Ok(mv_store.checkpoint_threshold()),

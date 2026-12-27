@@ -1,0 +1,376 @@
+@database :memory:
+
+# With one min() or max(), the columns outside aggregates come from the row that has that value.
+
+setup rows {
+    CREATE TABLE p(id INTEGER PRIMARY KEY, author TEXT, title TEXT, views INTEGER, name TEXT COLLATE NOCASE);
+    CREATE TABLE c(post INTEGER, body TEXT);
+    INSERT INTO p VALUES(1,'ann','a1',5,'b'),(2,'bob','b1',9,'B'),(3,'ann','a2',8,'a'),(4,'ann','a3',2,'C'),(5,'bob','b2',NULL,'c'),(6,'cat','c1',NULL,'A'),(7,'bob','b3',1,'d');
+    CREATE INDEX p_author ON p(author);
+    INSERT INTO c VALUES(1,'x1'),(3,'x3'),(2,'x2'),(7,'x7');
+}
+
+@setup rows
+test min-max-row-max {
+    SELECT max(views),title FROM p;
+}
+expect {
+    9|b1
+}
+
+@setup rows
+test min-max-row-min {
+    SELECT min(views),title FROM p;
+}
+expect {
+    1|b3
+}
+
+@setup rows
+test min-max-row-max-expression {
+    SELECT max(views)+1,title||id,id FROM p;
+}
+expect {
+    10|b12|2
+}
+
+@setup rows
+test min-max-row-max-other-aggregates {
+    SELECT count(*),sum(views),max(views),title FROM p;
+}
+expect {
+    7|25|9|b1
+}
+
+@setup rows
+test min-max-row-column-inside-aggregate-expression {
+    SELECT title||max(views) FROM p;
+}
+expect {
+    b19
+}
+
+@setup rows
+test min-max-row-where {
+    SELECT max(views),title FROM p WHERE author='ann';
+}
+expect {
+    8|a2
+}
+
+@setup rows
+test min-max-row-no-rows {
+    SELECT max(views),title,count(*) FROM p WHERE id>90;
+}
+expect {
+    ||0
+}
+
+@setup rows
+test min-max-row-only-null {
+    SELECT max(views),title FROM p WHERE author='cat';
+}
+expect {
+    |c1
+}
+
+@setup rows
+test min-max-row-null-first {
+    SELECT max(views),title FROM p WHERE id IN(5,7);
+}
+expect {
+    1|b3
+}
+
+@setup rows
+test min-max-row-null-last {
+    SELECT min(views),title FROM p WHERE id IN(4,5);
+}
+expect {
+    2|a3
+}
+
+@setup rows
+test min-max-row-tie-takes-first {
+    SELECT max(1),min(id) FROM p;
+}
+expect {
+    1|1
+}
+
+@setup rows
+test min-max-row-filter {
+    SELECT max(views) FILTER (WHERE author='ann'),title FROM p;
+}
+expect {
+    8|a2
+}
+
+@setup rows
+test min-max-row-filter-no-row {
+    SELECT max(views) FILTER (WHERE id>90),title FROM p;
+}
+expect {
+    |a1
+}
+
+@setup rows
+test min-max-row-distinct {
+    SELECT max(DISTINCT views),title FROM p;
+}
+expect {
+    9|b1
+}
+
+@setup rows
+test min-max-row-collation {
+    SELECT max(name),id FROM p;
+}
+expect {
+    d|7
+}
+
+@setup rows
+test min-max-row-collation-min {
+    SELECT min(name),id FROM p WHERE id<6;
+}
+expect {
+    a|3
+}
+
+@setup rows
+test min-max-row-two-extremes-values {
+    SELECT max(views),min(views) FROM p;
+}
+expect {
+    9|1
+}
+
+@setup rows
+test min-max-row-subquery {
+    SELECT max(views),(SELECT body FROM c WHERE post=p.id) FROM p;
+}
+expect {
+    9|x2
+}
+
+@setup rows
+test min-max-row-subquery-inside-aggregate-expression {
+    SELECT max(views)||(SELECT body FROM c WHERE post=p.id) FROM p;
+}
+expect {
+    9x2
+}
+
+@setup rows
+test min-max-row-exists {
+    SELECT max(id),EXISTS(SELECT 1 FROM c WHERE post=p.id) FROM p;
+}
+expect {
+    7|1
+}
+
+@setup rows
+test min-max-row-having {
+    SELECT max(views) FROM p HAVING title='b1';
+}
+expect {
+    9
+}
+
+@setup rows
+test min-max-row-having-false {
+    SELECT max(views) FROM p HAVING title='a1';
+}
+expect {
+}
+
+@setup rows
+test min-max-row-having-subquery {
+    SELECT max(views) FROM p HAVING (SELECT body FROM c WHERE post=p.id)='x2';
+}
+expect {
+    9
+}
+
+@setup rows
+test min-max-row-having-count {
+    SELECT count(*) FROM p WHERE id=3 HAVING title='a2' AND views=8;
+}
+expect {
+    1
+}
+
+@setup rows
+test min-max-row-group {
+    SELECT author,max(views),title FROM p GROUP BY author ORDER BY author;
+}
+expect {
+    ann|8|a2
+    bob|9|b1
+    cat||c1
+}
+
+@setup rows
+test min-max-row-group-min {
+    SELECT author,min(views),title FROM p GROUP BY author ORDER BY author;
+}
+expect {
+    ann|2|a3
+    bob|1|b3
+    cat||c1
+}
+
+@setup rows
+test min-max-row-group-no-index {
+    SELECT author||'',max(views),title FROM p GROUP BY author||'' ORDER BY 1;
+}
+expect {
+    ann|8|a2
+    bob|9|b1
+    cat||c1
+}
+
+@setup rows
+test min-max-row-group-min-no-index {
+    SELECT min(views),id,title FROM p GROUP BY author||'' ORDER BY author;
+}
+expect {
+    2|4|a3
+    1|7|b3
+    |6|c1
+}
+
+@setup rows
+test min-max-row-group-count {
+    SELECT author,count(*),max(views),title,avg(views) FROM p GROUP BY author ORDER BY author;
+}
+expect {
+    ann|3|8|a2|5.0
+    bob|3|9|b1|5.0
+    cat|1||c1|
+}
+
+@setup rows
+test min-max-row-group-filter {
+    SELECT author,max(views) FILTER (WHERE id<>2),title FROM p GROUP BY author ORDER BY author;
+}
+expect {
+    ann|8|a2
+    bob|1|b3
+    cat||c1
+}
+
+@setup rows
+test min-max-row-group-subquery {
+    SELECT author,max(views),(SELECT body FROM c WHERE post=p.id) FROM p GROUP BY author ORDER BY author;
+}
+expect {
+    ann|8|x3
+    bob|9|x2
+    cat||
+}
+
+@setup rows
+test min-max-row-group-having {
+    SELECT author,max(views) FROM p GROUP BY author HAVING title LIKE '%1' ORDER BY author;
+}
+expect {
+    bob|9
+    cat|
+}
+
+@setup rows
+test min-max-row-group-having-subquery {
+    SELECT author,max(views) FROM p GROUP BY author HAVING EXISTS(SELECT 1 FROM c WHERE post=p.id AND body='x3');
+}
+expect {
+    ann|8
+}
+
+@setup rows
+test min-max-row-group-order-by-column {
+    SELECT author,max(views) FROM p GROUP BY author ORDER BY title DESC;
+}
+expect {
+    cat|
+    bob|9
+    ann|8
+}
+
+@setup rows
+test min-max-row-group-limit {
+    SELECT author,max(views),title FROM p GROUP BY author ORDER BY author LIMIT 1 OFFSET 1;
+}
+expect {
+    bob|9|b1
+}
+
+@setup rows
+test min-max-row-group-join {
+    SELECT p.author,max(p.views),c.body FROM p JOIN c ON c.post=p.id GROUP BY p.author ORDER BY p.author;
+}
+expect {
+    ann|8|x3
+    bob|9|x2
+}
+
+@setup rows
+test min-max-row-group-only-in-having {
+    SELECT author,title FROM p GROUP BY author HAVING max(views)>0 ORDER BY author;
+}
+expect {
+    ann|a2
+    bob|b1
+}
+
+@setup rows
+test min-max-row-in-from-subquery {
+    SELECT title FROM (SELECT author,max(views),title FROM p GROUP BY author) ORDER BY title;
+}
+expect {
+    a2
+    b1
+    c1
+}
+
+@setup rows
+test min-max-row-correlated {
+    SELECT DISTINCT author,(SELECT title||max(views) FROM p AS q WHERE q.author=p.author) FROM p ORDER BY author;
+}
+expect {
+    ann|a28
+    bob|b19
+    cat|
+}
+
+@setup rows
+test min-max-row-correlated-no-rows {
+    SELECT id,(SELECT q.title||count(*) FROM p AS q WHERE q.id=p.id AND q.id<3) IS NULL FROM p ORDER BY id;
+}
+expect {
+    1|0
+    2|0
+    3|1
+    4|1
+    5|1
+    6|1
+    7|1
+}
+
+@setup rows
+test min-max-row-compound {
+    SELECT max(views),title FROM p UNION ALL SELECT min(views),title FROM p;
+}
+expect {
+    9|b1
+    1|b3
+}
+
+@setup rows
+test min-max-row-rowid {
+    SELECT max(views),rowid FROM p;
+}
+expect {
+    9|2
+}

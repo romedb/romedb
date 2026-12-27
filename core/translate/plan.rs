@@ -8,7 +8,10 @@ use crate::{
     translate::{
         collate::{get_collseq_from_expr, CollationSeq},
         emitter::UpdateRowSource,
-        expr::{as_binary_components, expr_data_type, get_expr_affinity, StorageClassMask},
+        expr::{
+            as_binary_components, expr_data_type, get_expr_affinity, walk_expr, StorageClassMask,
+            WalkControl,
+        },
         expression_index::{normalize_expr_for_index_matching, single_table_column_usage},
         optimizer::constraints::{BinaryExprSide, SeekRangeConstraint},
         planner::determine_where_to_eval_term,
@@ -849,6 +852,59 @@ impl SelectPlan {
                     Table::FromClauseSubquery(subquery) => plan_is_correlated(&subquery.plan),
                     _ => false,
                 })
+    }
+
+    /// Without GROUP BY: expressions that are computed when the aggregates are complete.
+    pub fn expressions_after_aggregation(&self) -> impl Iterator<Item = &ast::Expr> {
+        self.result_columns
+            .iter()
+            .filter(|column| column.contains_aggregates)
+            .map(|column| &column.expr)
+            .chain(
+                self.group_by
+                    .iter()
+                    .flat_map(|group_by| group_by.having.iter().flatten()),
+            )
+    }
+
+    pub fn has_aggregates_without_group_keys(&self) -> bool {
+        !self.aggregates.is_empty()
+            && self
+                .group_by
+                .as_ref()
+                .is_none_or(|group_by| group_by.exprs.is_empty())
+    }
+
+    pub fn columns_read_after_aggregation(&self) -> Result<Vec<ast::Expr>> {
+        let mut columns: Vec<ast::Expr> = Vec::new();
+        for expr in self.expressions_after_aggregation() {
+            walk_expr(expr, &mut |expr: &ast::Expr| -> Result<WalkControl> {
+                match expr {
+                    ast::Expr::Column { .. } | ast::Expr::RowId { .. } => {
+                        if !columns.contains(expr) {
+                            columns.push(expr.clone());
+                        }
+                        Ok(WalkControl::SkipChildren)
+                    }
+                    _ if self.aggregates.iter().any(|a| a.original_expr == *expr) => {
+                        Ok(WalkControl::SkipChildren)
+                    }
+                    _ => Ok(WalkControl::Continue),
+                }
+            })?;
+        }
+        for subquery in &self.non_from_clause_subqueries {
+            if !matches!(
+                subquery.eval_phase,
+                SubqueryEvalPhase::UngroupedAggregateOutput
+            ) {
+                continue;
+            }
+            if let SubqueryState::Unevaluated { plan: Some(plan) } = &subquery.state {
+                plan.collect_columns_of_tables(&self.table_references, &mut columns);
+            }
+        }
+        Ok(columns)
     }
 
     pub fn find_columns_read_by_grouped_output_subqueries(&mut self) {

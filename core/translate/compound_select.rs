@@ -160,7 +160,9 @@ pub fn emit_program_for_compound_select(
         | QueryDestination::EphemeralTable { .. }
         | QueryDestination::RecursiveCteQueue { .. }
         | QueryDestination::EphemeralIndex { .. } => Some(program.alloc_registers(num_result_cols)),
-        QueryDestination::ResultRows => None,
+        QueryDestination::ResultRows
+        | QueryDestination::RowValueSubqueryResult { .. }
+        | QueryDestination::ExistsSubqueryResult { .. } => None,
         other => {
             return Err(LimboError::InternalError(format!(
                 "Unexpected query destination: {other:?} for compound select"
@@ -295,6 +297,8 @@ fn emit_compound_select(
                         | QueryDestination::CoroutineYield { .. }
                         | QueryDestination::EphemeralTable { .. }
                         | QueryDestination::RecursiveCteQueue { .. }
+                        | QueryDestination::RowValueSubqueryResult { .. }
+                        | QueryDestination::ExistsSubqueryResult { .. }
                 ) {
                     plan.query_destination = right_most.query_destination.clone();
                 }

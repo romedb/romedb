@@ -10254,6 +10254,10 @@ impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
         Ok(Arc::new(fresh))
     }
 
+    pub(crate) fn set_log_writes_zeros_ahead(&self, enabled: bool) {
+        self.storage.set_log_writes_zeros_ahead(enabled);
+    }
+
     pub fn set_checkpoint_threshold(&self, threshold: i64) {
         self.storage.set_checkpoint_threshold(threshold)
     }
