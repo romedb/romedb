@@ -38,6 +38,12 @@ function asBlob(source) {
   if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) return new Blob([source]);
   throw new TypeError('upload takes a File, a Blob, an ArrayBuffer or a typed array');
 }
+// What the transfer reads from: a Blob, or an object that reads one part at a time (file-source.cjs).
+function asSource(source) {
+  if (plainObject(source) && Number.isSafeInteger(source.size) && typeof source.part === 'function') return source;
+  const blob = asBlob(source);
+  return { size: blob.size, part: (start, end) => blob.slice(start, end) };
+}
 function checkSession(session) {
   if (!plainObject(session) || !uuid.test(session.id ?? '') || typeof session.url !== 'string' || !/^https?:\/\//.test(session.url) ||
       typeof session.token !== 'string' || !/^rdbu_[A-Za-z0-9_-]{20,200}$/.test(session.token) ||
@@ -89,11 +95,12 @@ function crc64nvme() {
     },
   };
 }
-async function checksumOf(blob, signal) {
+async function checksumOf(source, signal) {
   const crc = crc64nvme();
-  for (let at = 0; at < blob.size; at += CHECKSUM_CHUNK) {
+  for (let at = 0; at < source.size; at += CHECKSUM_CHUNK) {
     if (signal?.aborted) throw cancelled();
-    crc.update(new Uint8Array(await blob.slice(at, at + CHECKSUM_CHUNK).arrayBuffer()));
+    const part = await source.part(at, Math.min(source.size, at + CHECKSUM_CHUNK));
+    crc.update(part instanceof Uint8Array ? part : new Uint8Array(await part.arrayBuffer()));
   }
   return crc.base64();
 }
@@ -151,10 +158,10 @@ function closedSession(status, session) {
  * storage already holds are not sent again, so the same call continues an upload that
  * stopped. Options: fetch, signal, onProgress, concurrency (1 to 16, default 4), checksum.
  */
-async function uploadToSession(session, source, options = {}) {
+async function uploadToSession(session, from, options = {}) {
   checkSession(session);
-  const blob = asBlob(source);
-  if (blob.size !== session.size) throw new UploadError('UPLOAD_SOURCE', 'This is not the file the session was opened for: its size differs', { session });
+  const source = asSource(from);
+  if (source.size !== session.size) throw new UploadError('UPLOAD_SOURCE', 'This is not the file the session was opened for: its size differs', { session });
   const fetch = options.fetch ?? globalThis.fetch.bind(globalThis), signal = options.signal;
   if (signal !== undefined && !(signal instanceof AbortSignal)) throw new TypeError('signal must be an AbortSignal');
   const concurrency = options.concurrency ?? 4;
@@ -168,7 +175,7 @@ async function uploadToSession(session, source, options = {}) {
     options.onProgress({ uploadedBytes, totalBytes: session.size, uploadedParts: sent.size, totalParts: session.parts });
   };
   // The checksum reads the file once from start to end while the parts are sent.
-  const checksum = (options.checksum ?? blob.size <= CHECKSUM_DEFAULT_BYTES) ? checksumOf(blob, signal) : null;
+  const checksum = (options.checksum ?? source.size <= CHECKSUM_DEFAULT_BYTES) ? checksumOf(source, signal) : null;
   checksum?.catch(() => {});
 
   let status = await calls.status();
@@ -214,7 +221,7 @@ async function uploadToSession(session, source, options = {}) {
     }
   }
   async function sendPart(number, url) {
-    const start = (number - 1) * session.partSize, body = blob.slice(start, start + partBytes(number));
+    const start = (number - 1) * session.partSize, body = await source.part(start, start + partBytes(number));
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw cancelled(session);
       if (typeof url !== 'string') url = (await calls.parts([number])).parts?.[0]?.url;

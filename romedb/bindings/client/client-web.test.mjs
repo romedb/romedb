@@ -110,6 +110,11 @@ test('sequenceKnown starts false on a deferred Cloud connection and cloud is tru
   } finally { await db.close(); }
 });
 
+test('uploadPath needs Node.js file access outside Node', async () => {
+  const db = await connect({ url: 'https://cloud.romedb.com/v1/organizations/11111111-1111-4111-8111-111111111111/databases/22222222-2222-4222-8222-222222222222', token: 'a.b.c', warm: false, fetch: () => assert.fail('no request') });
+  await assert.rejects(db.files.uploadPath('/tmp/film.mp4'), /uploadPath needs Node\.js file access/);
+});
+
 test('saveRequest needs Node.js file access outside Node', async () => {
   await assert.rejects(saveRequest('/tmp/request.json', {}), /Node\.js file access/);
 });

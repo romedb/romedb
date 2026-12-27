@@ -39,6 +39,7 @@
     "uploads.cjs",
     "files.mjs",
     "files.cjs",
+    "file-source.cjs",
     "LICENSE.md",
     "README.md"
   ],

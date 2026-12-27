@@ -243,8 +243,14 @@ await db.files.update(fileId, { description: 'Signed copy', tags: ['contract'] }
 const { url } = await db.files.createDownloadUrl(fileId, { expiresInSeconds: 300 });
 const { downloads } = await db.files.createDownloadUrls(fileIds, { disposition: 'inline' });
 const deletion = await db.files.delete(fileId);         // { state: 'done' | 'pending' }
-const stored = await db.files.upload(await fs.openAsBlob('report.pdf'), { name: 'report.pdf' });
+const stored = await db.files.uploadPath('files/report.pdf', { mediaType: 'application/pdf' });
 ```
+
+`uploadPath` sends a file on disk from Node.js. It reads one part at a time, so the file can be
+larger than memory. The upload stops with `UPLOAD_SOURCE` when the file changes meanwhile. For
+bytes that are already in memory, use `db.files.upload(bytes, { name })`. Do not give `upload` a
+Blob from `fs.openAsBlob` for a file over 4 GiB: Node reports a smaller size for such a Blob, so
+only a part of the file would be stored, without an error.
 
 A download URL works for anyone who has it until it expires, and it cannot be taken back.
 Check your user's permission before you create one, and keep its life short. Files

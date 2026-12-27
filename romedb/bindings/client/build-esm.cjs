@@ -10,7 +10,8 @@ const path = require('node:path');
 const MODULES = [
   { source: 'values.cjs', output: 'values.mjs', imports: {}, empty: [], unavailable: {} },
   { source: 'uploads.cjs', output: 'uploads.mjs', imports: {}, empty: [], unavailable: {} },
-  { source: 'files.cjs', output: 'files.mjs', imports: { './uploads.cjs': './uploads.mjs' }, empty: [], unavailable: {} },
+  { source: 'files.cjs', output: 'files.mjs', imports: { './uploads.cjs': './uploads.mjs' }, empty: [],
+    unavailable: { './file-source.cjs': 'uploadPath needs Node.js file access; use upload with a Blob' } },
   {
     source: 'client.cjs',
     output: 'client.mjs',

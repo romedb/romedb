@@ -91,6 +91,20 @@ function createDatabaseFiles(connection) {
       const session = await this.createUploadSession({ mediaType: blob.type || 'application/octet-stream', ...declaration, name, size: blob.size }, { signal, timeoutMs });
       return uploadToSession(session, blob, { fetch, signal, onProgress, concurrency, checksum });
     },
+    /**
+     * Uploads a file of this computer by its path, for Node.js. It reads one part at a time,
+     * so the file can be larger than memory and larger than 4 GiB. Returns the file.
+     */
+    async uploadPath(path, settings = {}) {
+      if (!plainObject(settings)) throw new TypeError('upload options require an object');
+      const { openFileSource } = require('./file-source.cjs');
+      const source = await openFileSource(path);
+      try {
+        const { signal, onProgress, concurrency, checksum, timeoutMs, ...declaration } = settings;
+        const session = await this.createUploadSession({ mediaType: 'application/octet-stream', name: source.name, ...declaration, size: source.size }, { signal, timeoutMs });
+        return await uploadToSession(session, source, { fetch, signal, onProgress, concurrency, checksum });
+      } finally { await source.close(); }
+    },
     /** The session's state and the parts storage holds. */
     async uploadStatus(uploadId, options) { return request('GET', `/uploads/${id(uploadId, 'uploadId')}`, undefined, call(options)); },
     /** Publishes the file from the parts storage holds. A browser normally does this itself. */
@@ -188,6 +202,7 @@ function createDatabaseFiles(connection) {
 module.exports = { createDatabaseFiles };
 })(commonjs, commonjs.exports, specifier => {
   if (specifier === './uploads.cjs') return module0;
+  if (specifier === './file-source.cjs') throw new TypeError("uploadPath needs Node.js file access; use upload with a Blob");
   throw new TypeError(`Cannot load ${specifier}`);
 });
 
