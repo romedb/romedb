@@ -1,7 +1,7 @@
 {
-  "reviewed_at": "2026-12-27T02:47:00.243401+00:00",
-  "source_commit": "2aa0c0e9d067471d7ede8dd3b873f3702b723f42",
-  "cargo_lock_sha256": "1ca6a2150b18c173aaeb41e59cc3c7e42a09db656b5be2ecf86ce00c4cf796c7",
+  "reviewed_at": "2026-12-27T05:36:25.776729+00:00",
+  "source_commit": "6114702eb80c0180ded9e32347274f6b7df23899",
+  "cargo_lock_sha256": "48f9081276a9d1ff6d324ab1f18bb598c75b131ad7df4784415ef25626a5de32",
   "advisory_database": {
     "repository": "https://github.com/RustSec/advisory-db.git",
     "commit": "3efcfee55d810116c8a14adfd04077b56cf006b0",
@@ -935,35 +935,35 @@
     },
     {
       "name": "romedb",
-      "version": "0.2.44"
+      "version": "0.2.45"
     },
     {
       "name": "romedb-c",
-      "version": "0.2.44"
+      "version": "0.2.45"
     },
     {
       "name": "romedb-cli",
-      "version": "0.2.44"
+      "version": "0.2.45"
     },
     {
       "name": "romedb-node",
-      "version": "0.2.44"
+      "version": "0.2.45"
     },
     {
       "name": "romedb-protocol",
-      "version": "0.2.44"
+      "version": "0.2.45"
     },
     {
       "name": "romedb-python",
-      "version": "0.2.44"
+      "version": "0.2.45"
     },
     {
       "name": "romedb-service",
-      "version": "0.2.44"
+      "version": "0.2.45"
     },
     {
       "name": "romeql-parser",
-      "version": "0.2.44"
+      "version": "0.2.45"
     },
     {
       "name": "rquickjs",
