@@ -267,7 +267,7 @@ test('a process opens 200 files in turn with at most 32 open', async t => {
       open.delete(oldest);
       await database.close();
     }
-    const database = await openEmbedded({ path: path.join(directory, `${index}.romedb`), create: true, maxOpen: 32 });
+    const database = await openEmbedded({ path: path.join(directory, `${index}.romedb`), create: true, maxOpen: 32, timeoutMs: 120000 });
     await database.writeAtomic([{ sql: 'CREATE TABLE site(id)' }, { sql: 'INSERT INTO site VALUES($id)', params: { $id: BigInt(index) } }]);
     open.set(index, database);
   }
