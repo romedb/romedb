@@ -15,7 +15,7 @@ fn requests_share_one_commit_and_fail_alone() {
     let q = |sql: &str| c.execute(sql, &Parameters::new()).unwrap().rows;
     q("CREATE TABLE data (id INTEGER PRIMARY KEY)");
     let log = path.with_extension("db-log");
-    let log_bytes = || std::fs::metadata(&log).unwrap().len();
+    let log_bytes = || log_content_len(&log);
 
     let cancelled = request("INSERT INTO data VALUES (9)");
     cancelled.1.cancel();
@@ -140,7 +140,7 @@ fn text_documents_of_requests_together_share_one_segment() {
     q("CREATE TABLE articles");
     q("CREATE SEARCH INDEX articles_text ON articles(body) USING FULLTEXT");
     let log = path.with_extension("db-log");
-    let log_bytes = || std::fs::metadata(&log).unwrap().len();
+    let log_bytes = || log_content_len(&log);
     let insert = |key: &str| {
         request(&format!(
             "INSERT INTO articles {{id:type::record('articles','{key}'),body:'shared {key}'}}"
@@ -174,4 +174,10 @@ fn text_documents_of_requests_together_share_one_segment() {
     let alone = log_bytes() - before;
     assert!(together * 2 < alone, "together {together}, alone {alone}");
     assert_eq!(hits("shared"), 16);
+}
+
+/// The log file ends with zeros that the next commits write over.
+fn log_content_len(log: &std::path::Path) -> usize {
+    let bytes = std::fs::read(log).unwrap();
+    bytes.iter().rposition(|byte| *byte != 0).unwrap() + 1
 }

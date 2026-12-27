@@ -497,12 +497,18 @@ fn document_log_byte_estimate_covers_logical_log_growth() {
         "UPDATE indexed SET n=n+1",
         "DELETE FROM docs",
     ] {
-        let before = std::fs::metadata(&log).unwrap().len();
+        let before = log_content_len(&log);
         let r = c.write_metered(sql, &p, limits(), WriteWorkLimits::default());
         r.outcome.unwrap();
-        let growth = std::fs::metadata(&log).unwrap().len() - before;
+        let growth = log_content_len(&log) - before;
         let case = format!("{sql}: estimate {}, log growth {growth}", r.work.log_bytes);
         assert!(r.work.log_bytes >= growth, "{case}");
         assert!(r.work.log_bytes * 2 <= growth * 3, "{case}");
     }
+}
+
+/// The log file ends with zeros that the next commits write over.
+fn log_content_len(log: &std::path::Path) -> u64 {
+    let bytes = std::fs::read(log).unwrap();
+    bytes.iter().rposition(|byte| *byte != 0).unwrap() as u64 + 1
 }
