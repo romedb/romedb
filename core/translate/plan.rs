@@ -4070,6 +4070,53 @@ pub fn select_plan_has_outer_scope_dependency(plan: &SelectPlan) -> bool {
     select_plan_has_outer_scope_dependency_with_tables(plan, &mut Vec::new())
 }
 
+/// Returns true if the plan, or a query inside it, reads one of these tables of an enclosing query.
+pub fn plan_reads_outer_tables(plan: &Plan, tables: &[TableInternalId]) -> bool {
+    match plan {
+        Plan::Select(select_plan) => select_plan_reads_outer_tables(select_plan, tables),
+        Plan::CompoundSelect {
+            left, right_most, ..
+        } => {
+            left.iter()
+                .any(|(select_plan, _)| select_plan_reads_outer_tables(select_plan, tables))
+                || select_plan_reads_outer_tables(right_most, tables)
+        }
+        Plan::RecursiveCte(recursive_cte) => {
+            plan_reads_outer_tables(&recursive_cte.initial_query, tables)
+                || plan_reads_outer_tables(&recursive_cte.recursive_query, tables)
+        }
+        Plan::Delete(_) | Plan::Update(_) => false,
+    }
+}
+
+fn select_plan_reads_outer_tables(plan: &SelectPlan, tables: &[TableInternalId]) -> bool {
+    let references = &plan.table_references;
+    references
+        .outer_query_refs()
+        .iter()
+        .any(|outer_ref| outer_ref.is_used() && tables.contains(&outer_ref.internal_id))
+        || plan
+            .non_from_clause_subqueries
+            .iter()
+            .any(|subquery| match &subquery.state {
+                SubqueryState::Unevaluated { plan } => plan
+                    .as_ref()
+                    .is_some_and(|plan| plan_reads_outer_tables(plan, tables)),
+                SubqueryState::Evaluated { outer_ref_ids, .. } => {
+                    outer_ref_ids.iter().any(|id| tables.contains(id))
+                }
+            })
+        || references
+            .joined_tables()
+            .iter()
+            .any(|table| match &table.table {
+                Table::FromClauseSubquery(subquery) => {
+                    plan_reads_outer_tables(&subquery.plan, tables)
+                }
+                _ => false,
+            })
+}
+
 /// Determine when a SELECT plan can be evaluated, including nested non-FROM and FROM-clause subqueries.
 fn eval_at_for_select_plan(
     plan: &SelectPlan,
