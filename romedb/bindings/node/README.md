@@ -35,7 +35,7 @@ version, 0.2.12, differs from its asset only in `package.json` and this README. 
 project can also depend on the asset of a GitHub release by URL:
 
 ```sh
-pnpm add https://github.com/romedb/romedb/releases/download/romedb-v0.2.49/romedb-node-0.2.49.tgz
+pnpm add https://github.com/romedb/romedb/releases/download/romedb-v0.2.50/romedb-node-0.2.50.tgz
 ```
 
 From 0.2.15, `@romedb/node` depends on `@romedb/client` at the same version, so that
