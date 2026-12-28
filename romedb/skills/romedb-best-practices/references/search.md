@@ -60,6 +60,8 @@ A smaller distance is closer. RomeDB does not make embeddings: call the model in
 
 A fourth argument limits the search to a list of IDs, up to 4,096: `array::new(notes:tea)`.
 
+A fifth argument, since 0.2.49, is how many candidates the search looks at: 1 to 10,000, 512 without it. Fewer are faster and can miss more of the nearest records. Write `NULL` as the fourth argument to search all records: `search::vector('notes_vec', $v, 5, NULL, 128)`. Leave it out unless the search is too slow, and compare the results on the user's own data first.
+
 ## Places
 
 ```romeql
