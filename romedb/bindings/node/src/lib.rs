@@ -715,7 +715,8 @@ impl NativeDatabase {
             .as_ref()
             .ok_or_else(|| error("database is closed"))?;
         let before = conn.transaction_state();
-        let result = operation(conn).and_then(ResponseJson::into_json);
+        let result =
+            romedb::with_parser_stack(|| operation(conn).and_then(ResponseJson::into_json));
         let transaction = serde_json::json!({"before":before,"after":conn.transaction_state()});
         Ok(wrap_json(
             execution_field(result),

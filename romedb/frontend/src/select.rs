@@ -4006,17 +4006,19 @@ fn source(
             })
         });
     let derived = if inspect_native && collection.is_none() && !local_cte {
-        let statement = connection.prepare(format!("SELECT * FROM {table}"))?;
-        let program = statement.get_program();
+        let probe = format!("SELECT * FROM {table}");
+        let statement = connection.kept_or_prepared(&probe)?;
         let columns = (0..statement.num_columns())
             .map(|i| (statement.get_column_name(i).into_owned(), false))
             .collect();
-        (!program
+        let reads_virtual_table = statement
+            .get_program()
             .table_references
             .joined_tables()
             .iter()
-            .any(|source| matches!(source.table, turso_core::schema::Table::Virtual(_))))
-        .then_some(columns)
+            .any(|source| matches!(source.table, turso_core::schema::Table::Virtual(_)));
+        connection.keep_statement(&probe, statement);
+        (!reads_virtual_table).then_some(columns)
     } else {
         None
     };

@@ -2355,6 +2355,13 @@ fn parser_stack<T>(work: impl FnOnce() -> T) -> T {
     stacker::maybe_grow(16 * 1024 * 1024, 32 * 1024 * 1024, work)
 }
 
+/// Run all calls of one operation on one auxiliary stack. Mapping a stack costs
+/// more than a small statement, and each separate call would map its own.
+#[doc(hidden)]
+pub fn with_parser_stack<T>(work: impl FnOnce() -> T) -> T {
+    parser_stack(work)
+}
+
 #[cfg(test)]
 mod stack_tests {
     use super::*;
