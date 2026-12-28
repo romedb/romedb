@@ -349,3 +349,51 @@ fn filtered_reads_charge_work_cancel_and_preserve_typed_key_identity() {
     }
     q(&c, "ROLLBACK");
 }
+
+#[test]
+fn a_vector_search_takes_a_number_of_candidates_and_keeps_its_filter() {
+    let c = Database::open(":memory:").unwrap().connect().unwrap();
+    setup(&c);
+    let search = |arguments: &str, params: &Parameters| {
+        c.execute(
+            &format!("SELECT id FROM {}", source("vector", arguments)),
+            params,
+        )
+    };
+    let none = Parameters::new();
+    let usual = search("", &none).unwrap().rows;
+    assert!(!usual.is_empty());
+    for candidates in ["1", "64", "512", "10000", "64.0"] {
+        assert_eq!(
+            search(&format!(",NULL,{candidates}"), &none).unwrap().rows,
+            usual
+        );
+    }
+    let allowed = |value: Value| {
+        Parameters::from([
+            ("$ids".into(), value),
+            ("$candidates".into(), Value::Integer(16)),
+        ])
+    };
+    let one = Value::Array(vec![Value::Record(id(63))]);
+    assert_eq!(
+        search(",$ids,$candidates", &allowed(one)).unwrap().rows,
+        vec![vec![Value::Record(id(63))]]
+    );
+    assert_eq!(
+        search(",$ids,$candidates", &allowed(Value::Null))
+            .unwrap_err()
+            .code(),
+        "RDB_VALIDATION"
+    );
+    for candidates in ["0", "-1", "10001", "1.5", "'64'", "NULL"] {
+        assert_eq!(
+            search(&format!(",NULL,{candidates}"), &none)
+                .unwrap_err()
+                .code(),
+            "RDB_VALIDATION",
+            "{candidates}"
+        );
+    }
+    assert!(search(",NULL,64,1", &none).is_err());
+}
