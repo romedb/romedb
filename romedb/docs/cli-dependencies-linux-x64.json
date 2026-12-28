@@ -7,7 +7,7 @@
     "build"
   ],
   "scope": "Cargo dependency declarations; includes build tools, excludes dev dependencies; not proof of linked code or complete notices",
-  "lockfileSha256": "3e81a0fd82c9d38113631fa11fc9ef1e7a07df1ee98da8c3360980f9eb77c041",
+  "lockfileSha256": "a1076364d6309baa324fb023c44a2a0c906274324d4dd53c63c0eaf2436a13f5",
   "packages": [
     {
       "name": "aead",
@@ -1056,22 +1056,22 @@
     },
     {
       "name": "romedb-cli",
-      "version": "0.2.47",
+      "version": "0.2.48",
       "licenseExpression": "MIT"
     },
     {
       "name": "romedb-service",
-      "version": "0.2.47",
+      "version": "0.2.48",
       "licenseExpression": "MIT"
     },
     {
       "name": "romedb",
-      "version": "0.2.47",
+      "version": "0.2.48",
       "licenseExpression": "MIT"
     },
     {
       "name": "romeql-parser",
-      "version": "0.2.47",
+      "version": "0.2.48",
       "licenseExpression": "MIT"
     },
     {
