@@ -707,17 +707,28 @@ fn prepare_one_select_plan(
 
             // The same for an aggregate of the enclosing query in this subquery's WHERE, such as
             // `HAVING (SELECT count(*) FROM u WHERE x < max(t.a)) = 1`.
-            let mut aggregates_in_where = Vec::new();
+            let mut outer_aggregates = Vec::new();
             for term in &plan.where_clause {
                 resolve_window_and_aggregate_functions(
                     &term.expr,
                     resolver,
-                    &mut aggregates_in_where,
+                    &mut outer_aggregates,
                     None,
                     &mut [],
                 )?;
             }
-            for agg in aggregates_in_where {
+            // An argument can have one too, when it uses a select name of the enclosing query, such
+            // as `n` in `SELECT count(*) AS n FROM t HAVING (SELECT sum(x + n) FROM u) > 1`.
+            for arg in plan.aggregates.iter().flat_map(|agg| &agg.args) {
+                resolve_window_and_aggregate_functions(
+                    arg,
+                    resolver,
+                    &mut outer_aggregates,
+                    None,
+                    &mut [],
+                )?;
+            }
+            for agg in outer_aggregates {
                 let enclosing = enclosing_tables_of_aggregate(&agg, &plan.table_references);
                 resolver.move_aggregate_to_enclosing_query(agg, &enclosing);
             }
