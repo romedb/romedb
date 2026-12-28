@@ -347,3 +347,7 @@ On an upstream sync:
   and `cargo test -p romedb-tests --test transactions atomic_requests_on_mvcc_files_survive_automatic_checkpoints`.
 - The fix is a candidate for an upstream Turso PR; once upstream ships it, drop
   the local patch and keep the tests.
+
+Newer patch (2026-12-28): **interrupt checks of a reset statement**, `core/vdbe/mod.rs`,
+`ProgramState::reset` starts `check_countdown` again, so a statement that is run again
+consults a new progress handler or deadline as early as a new statement does.
