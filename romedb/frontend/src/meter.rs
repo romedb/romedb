@@ -794,15 +794,17 @@ impl Connection {
             let id = crate::normalized_id(record, &collection.name)?;
             let mut result = QueryResult::documents(Vec::new(), 0);
             let mut budget = crate::budget::ResultBudget::new(Some(limits), &result.columns)?;
-            let mut statement = self.prepare(format!(
+            let sql = format!(
                 "SELECT doc FROM {} WHERE id = ?1 LIMIT 1",
                 crate::quote(&collection.storage)
-            ))?;
+            );
+            let mut statement = self.kept_or_prepared(&sql)?;
             statement.bind_at(
                 std::num::NonZeroUsize::new(1).unwrap(),
                 crate::EngineValue::Blob(crate::Value::Record(id).encode()?),
             )?;
             let rows = self.meter_statement(&mut statement, crate::collect_rows)?;
+            self.keep_statement(&sql, statement);
             for row in rows {
                 let output = vec![crate::Value::Object(crate::decode_document(&row[0])?)];
                 budget.row(&output)?;

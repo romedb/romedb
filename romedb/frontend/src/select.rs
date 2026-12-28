@@ -8678,7 +8678,7 @@ impl Connection {
         let (ignore_unused, explain, native_insert, links_only) =
             (*ignore_unused, *explain, *native_insert, *links_only);
         let lowered = command.to_string();
-        let mut statement = self.prepare(&lowered)?;
+        let mut statement = self.kept_or_prepared(&lowered)?;
         for (name, value) in params {
             let Some(index) = crate::bind_index(&statement, name) else {
                 if ignore_unused || consumed.contains(name) {
@@ -8875,6 +8875,12 @@ impl Connection {
                 }
             }
         }
+        let affected = if native_insert {
+            statement.n_change()
+        } else {
+            0
+        };
+        self.keep_statement(&lowered, statement);
         Ok(LoweredRun::Complete(crate::ProfiledQuery {
             metrics,
             result: QueryResult {
@@ -8884,11 +8890,7 @@ impl Connection {
                     names.clone()
                 },
                 rows,
-                affected: if native_insert {
-                    statement.n_change()
-                } else {
-                    0
-                },
+                affected,
             },
         }))
     }

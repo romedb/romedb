@@ -117,17 +117,11 @@ impl Connection {
             }
             self.take_graph_counters();
             self.take_graph_plan();
-            let mut statement = match self.kept_statements.take(sql) {
-                Some(statement) => {
-                    self.interrupt_if_cancelled()?;
-                    statement
-                }
-                None => self.prepare(sql)?,
-            };
+            let mut statement = self.kept_or_prepared(sql)?;
             let result = self
                 .run_native(&mut statement, params, Some(limits))?
                 .result;
-            self.kept_statements.keep(sql, statement);
+            self.keep_statement(sql, statement);
             Ok(Some(result))
         })
     }
