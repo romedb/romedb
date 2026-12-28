@@ -1,4 +1,12 @@
-# Dependency security review for 0.2.49
+# Dependency security review for 0.2.50
+Reviewed 2026-12-28 for the Linux x64 0.2.50 candidate. The exact lockfile scan
+covers 364 package/version identities against the RustSec advisory database at
+`9cf119a0fb78a6366f6b65fe71e6a8bdee3d52e8` (1,695 advisories) using the pinned
+`cargo-audit 0.22.2` binary. It found no vulnerabilities and the same accepted informational finding as 0.2.49 (RUSTSEC-2026-0543).
+
+The nine RomeDB workspace packages move to 0.2.50. No other shipping package changed.
+
+## Dependency security review for 0.2.49
 Reviewed 2026-12-28 for the Linux x64 0.2.49 candidate. The exact lockfile scan
 covers 364 package/version identities against the RustSec advisory database at
 `a2b2d223778c83426a56eee2f20ae3eb3127c50e` (1,695 advisories) using the pinned
