@@ -682,9 +682,7 @@ impl Connection {
     fn prepare(&self, sql: impl AsRef<str>) -> turso_core::Result<turso_core::Statement> {
         let sql = sql.as_ref();
         self.interrupt_if_cancelled()?;
-        if !kept_statements::keeps_compiled_statements(sql) {
-            self.kept_statements.clear();
-        }
+        self.forget_statements_changed_by(sql);
         parser_stack(|| self.engine.prepare(sql))
     }
 
@@ -2150,11 +2148,13 @@ impl Connection {
         limits: Option<ResultLimits>,
     ) -> Result<ProfiledQuery> {
         self.guard_native_sql(sql)?;
-        let mut stmt = self.prepare(sql)?;
+        let mut stmt = self.kept_or_prepared(sql)?;
         if !romeql_parser::tokenize(&sql[stmt.tail_offset()..])?.is_empty() {
             return Err(Error::Unsupported("execute accepts one statement".into()));
         }
-        self.run_native(&mut stmt, params, limits)
+        let result = self.run_native(&mut stmt, params, limits)?;
+        self.keep_statement(sql, stmt);
+        Ok(result)
     }
     fn run_native(
         &self,
@@ -2353,6 +2353,13 @@ fn collect_rows(statement: &mut turso_core::Statement) -> Result<Vec<Vec<EngineV
 // that guard room to return an error. Nested calls reuse the auxiliary stack.
 fn parser_stack<T>(work: impl FnOnce() -> T) -> T {
     stacker::maybe_grow(16 * 1024 * 1024, 32 * 1024 * 1024, work)
+}
+
+/// Run all calls of one operation on one auxiliary stack. Mapping a stack costs
+/// more than a small statement, and each separate call would map its own.
+#[doc(hidden)]
+pub fn with_parser_stack<T>(work: impl FnOnce() -> T) -> T {
+    parser_stack(work)
 }
 
 #[cfg(test)]

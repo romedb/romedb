@@ -1243,6 +1243,8 @@ impl ProgramState {
         self.ended_coroutine.clear();
         self.once.clear();
         self.execution_state = ProgramExecutionState::Init;
+        self.check_countdown = 1;
+        self.check_interval = MAX_CHECK_INTERVAL;
         self.metered_count = None;
         self.query_deadline = None;
         self.explicit_checkpoint_guard = None;
@@ -4363,6 +4365,37 @@ mod tests {
             assert!(matches!(stmt.step().unwrap(), StepResult::Interrupt));
             assert_eq!(stmt.execution_state(), ProgramExecutionState::Interrupted);
         }
+    }
+
+    #[test]
+    fn a_reset_statement_consults_a_new_progress_handler_from_its_first_step() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let io = Arc::new(crate::MemoryIO::new());
+        let db =
+            crate::Database::open_file(io, ":memory:", Arc::new(crate::SqliteDialect)).unwrap();
+        let conn = db.connect().unwrap();
+        let mut stmt = conn.prepare("SELECT 1 UNION ALL SELECT 2").unwrap();
+        let mut consulted = || {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&calls);
+            conn.set_progress_handler(
+                1,
+                Some(Box::new(move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    false
+                })),
+            );
+            stmt.run_collect_rows().unwrap();
+            conn.set_progress_handler(0, None);
+            stmt.reset().unwrap();
+            stmt.run_collect_rows().unwrap();
+            stmt.reset().unwrap();
+            stmt.reset_metrics();
+            calls.load(Ordering::SeqCst)
+        };
+        let first = consulted();
+        assert!(first > 1);
+        assert_eq!(consulted(), first);
     }
 
     #[test]

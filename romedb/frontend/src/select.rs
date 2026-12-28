@@ -4006,17 +4006,19 @@ fn source(
             })
         });
     let derived = if inspect_native && collection.is_none() && !local_cte {
-        let statement = connection.prepare(format!("SELECT * FROM {table}"))?;
-        let program = statement.get_program();
+        let probe = format!("SELECT * FROM {table}");
+        let statement = connection.kept_or_prepared(&probe)?;
         let columns = (0..statement.num_columns())
             .map(|i| (statement.get_column_name(i).into_owned(), false))
             .collect();
-        (!program
+        let reads_virtual_table = statement
+            .get_program()
             .table_references
             .joined_tables()
             .iter()
-            .any(|source| matches!(source.table, turso_core::schema::Table::Virtual(_))))
-        .then_some(columns)
+            .any(|source| matches!(source.table, turso_core::schema::Table::Virtual(_)));
+        connection.keep_statement(&probe, statement);
+        (!reads_virtual_table).then_some(columns)
     } else {
         None
     };
@@ -8678,7 +8680,7 @@ impl Connection {
         let (ignore_unused, explain, native_insert, links_only) =
             (*ignore_unused, *explain, *native_insert, *links_only);
         let lowered = command.to_string();
-        let mut statement = self.prepare(&lowered)?;
+        let mut statement = self.kept_or_prepared(&lowered)?;
         for (name, value) in params {
             let Some(index) = crate::bind_index(&statement, name) else {
                 if ignore_unused || consumed.contains(name) {
@@ -8875,6 +8877,12 @@ impl Connection {
                 }
             }
         }
+        let affected = if native_insert {
+            statement.n_change()
+        } else {
+            0
+        };
+        self.keep_statement(&lowered, statement);
         Ok(LoweredRun::Complete(crate::ProfiledQuery {
             metrics,
             result: QueryResult {
@@ -8884,11 +8892,7 @@ impl Connection {
                     names.clone()
                 },
                 rows,
-                affected: if native_insert {
-                    statement.n_change()
-                } else {
-                    0
-                },
+                affected,
             },
         }))
     }

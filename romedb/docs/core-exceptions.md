@@ -1022,6 +1022,16 @@ and `b6771224bade4381592906cbc16962add85819f1881e56860bc02a10a992d881`.
 The frontend WASI wiring patch is
 `68adbabbe59c6c2b6b160aa3b12f046e8af17bef2aad6f790d1bddb9b9efa0a1`.
 
+## Interrupt checks of a reset statement (2026-12-28)
+
+`ProgramState::reset` starts the countdown to the next interrupt check again. Without it, a statement
+that is reset and run again continues the countdown of its last run, so a progress handler or a
+deadline that was set in between is first consulted up to 256 instructions late. RomeDB keeps
+compiled statements between calls and needs a reused statement to act like a new one. Regressions:
+core `a_reset_statement_consults_a_new_progress_handler_from_its_first_step` and frontend
+`interrupted_fetch_profiles_preserve_prior_work_and_retry_counters`. Remove when upstream resets
+`check_countdown` and `check_interval` and both regressions pass.
+
 ## Two conformance tests that differ by SQLite version (2026-12-27)
 
 `correlated-exists-inequality-expression-errors` fails for two JSON expressions when our own test
