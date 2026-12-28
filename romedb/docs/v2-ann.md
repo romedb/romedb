@@ -32,6 +32,12 @@ ORDER BY distance,id;
   guarantee of globally exact tie selection. An unchanged graph/query has stable
   candidate ordering under the qualified build; no cross-platform bitwise graph
   guarantee is made. Use an outer ORDER BY for presentation order.
+- Since the source after 0.2.48, an optional fifth argument of `search::vector` sets how
+  many candidates the search keeps while it walks the graph, from 1 to 10000. Without it
+  the number is 512, as before. Fewer take less time and find fewer of the true nearest
+  vectors; the loss depends on the data. A number below 512 also lowers the four times of
+  the public limit that are ranked again, but never below the limit. Write `NULL` as the
+  fourth argument to use only the fifth. A parameter that is null there is still an error.
 - Public limit 0–10000; index, query and limit must be immutable literals,
   parameters or an allowed vector32 constructor. Outer WHERE/join filtering
   happens after selecting the ranked slice and can return fewer results.

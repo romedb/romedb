@@ -3656,24 +3656,37 @@ fn source(
         if name.db_name.is_none() && name.name.as_str() == "__romedb_vector" {
             let [index, query, limit, ..] = args.as_slice() else {
                 return Err(Error::Validation(
-                    "search::vector expects index name, query, limit and optional allowed IDs"
+                    "search::vector expects index name, query, limit, optional allowed IDs and an optional number of candidates"
                         .into(),
                 ));
             };
-            if args.len() > 4 {
+            if args.len() > 5 {
                 return Err(Error::Validation(
-                    "search accepts at most four arguments".into(),
+                    "search::vector accepts at most five arguments".into(),
                 ));
             }
             let mut consumed = std::collections::BTreeSet::new();
             let index = crate::spatial::search_argument(index, params, &mut consumed)?;
             let query = crate::spatial::search_argument(query, params, &mut consumed)?;
             let limit = crate::spatial::search_argument(limit, params, &mut consumed)?;
-            let filter = args
-                .get(3)
-                .map(|arg| crate::search_filter::argument(arg, params, &mut consumed))
+            // Only a written NULL leaves out the allowed IDs. A parameter that is NULL by
+            // mistake must not turn a restricted search into one of the whole index.
+            let filter = match args.get(3).map(|arg| arg.as_ref()) {
+                None => None,
+                Some(Expr::Literal(Literal::Null)) if args.len() == 5 => None,
+                Some(arg) => Some(crate::search_filter::argument(arg, params, &mut consumed)?),
+            };
+            let candidates = args
+                .get(4)
+                .map(|arg| crate::spatial::search_argument(arg, params, &mut consumed))
                 .transpose()?;
-            let sql = connection.vector_search_sql(&index, &query, &limit, filter.as_ref())?;
+            let sql = connection.vector_search_sql(
+                &index,
+                &query,
+                &limit,
+                filter.as_ref(),
+                candidates.as_ref(),
+            )?;
             let Cmd::Stmt(Stmt::Select(select)) = parsed(&sql)? else {
                 unreachable!()
             };

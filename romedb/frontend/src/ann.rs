@@ -28,6 +28,9 @@ impl Default for VectorIndexOptions {
     }
 }
 const CHECKPOINT_EVENTS: usize = 1024;
+/// How many near vectors a search keeps while it walks the graph. More find more of the
+/// true nearest ones and take longer.
+const CANDIDATES: usize = 512;
 /// Vectors that one thread adds before the others join. The first vectors decide how well
 /// the rest of the graph is connected.
 const FIRST_NODES: usize = 1024;
@@ -119,7 +122,7 @@ impl Config {
             quantization: self.scalar_kind(),
             connectivity: 32,
             expansion_add: 200,
-            expansion_search: 512,
+            expansion_search: CANDIDATES,
             multi: false,
         })
         .map_err(native)
@@ -437,7 +440,6 @@ impl Connection {
                 .reserve_capacity_and_threads(graph.capacity(), 1)
                 .map_err(native)?;
             graph.change_expansion_add(200);
-            graph.change_expansion_search(512);
             cache = Some(Cache {
                 config: index.config()?.clone(),
                 storage: index.storage.clone(),
@@ -737,6 +739,7 @@ impl Connection {
         query: &Value,
         limit: &Value,
         filter: Option<&Value>,
+        candidates: Option<&Value>,
     ) -> Result<String> {
         let Value::String(name) = name else {
             return Err(invalid("index name must be a string"));
@@ -749,11 +752,20 @@ impl Connection {
         if !(0.0..=10_000.0).contains(&limit) || limit.fract() != 0.0 {
             return Err(invalid("limit must be 0..10000"));
         }
+        let candidates = match candidates {
+            None => CANDIDATES,
+            Some(Value::Integer(n @ 1..=10_000)) => *n as usize,
+            Some(Value::Number(n)) if (1.0..=10_000.0).contains(n) && n.fract() == 0.0 => {
+                *n as usize
+            }
+            Some(_) => return Err(invalid("candidates must be an integer from 1 to 10000")),
+        };
         let hits = self.search_vectors_inner(
             name,
             query,
             limit as usize,
             filter.map(crate::search_filter::Input::Value),
+            candidates,
         )?;
         let values = if hits.rows.is_empty() {
             "SELECT NULL,NULL WHERE 0".into()
@@ -778,7 +790,7 @@ impl Connection {
     /// Search an ANN index. Outer application filters apply after this ranked slice.
     /// Ties are stable within the approximate candidate set, not globally exact.
     pub fn search_vectors(&self, name: &str, query: &Value, limit: usize) -> Result<QueryResult> {
-        self.search_vectors_inner(name, query, limit, None)
+        self.search_vectors_inner(name, query, limit, None, CANDIDATES)
     }
     pub fn search_vectors_filtered(
         &self,
@@ -792,6 +804,7 @@ impl Connection {
             query,
             limit,
             Some(crate::search_filter::Input::Records(allowed)),
+            CANDIDATES,
         )
     }
     fn search_vectors_inner(
@@ -800,6 +813,7 @@ impl Connection {
         query: &Value,
         limit: usize,
         filter: Option<crate::search_filter::Input<'_>>,
+        candidates: usize,
     ) -> Result<QueryResult> {
         if limit > 10_000 {
             return Err(invalid("result limit exceeds 10000"));
@@ -835,7 +849,14 @@ impl Connection {
             let mut rows = Vec::new();
             if limit > 0 && allowed.as_ref().is_none_or(|nodes| !nodes.is_empty()) {
                 let hits = self.with_ann_graph(&index, |graph| {
-                    let count = limit.saturating_mul(4).min(graph.size());
+                    // The graph stays in memory for later searches, so each one sets this.
+                    graph.change_expansion_search(candidates);
+                    let most = if candidates < CANDIDATES {
+                        candidates.max(limit)
+                    } else {
+                        usize::MAX
+                    };
+                    let count = limit.saturating_mul(4).min(most).min(graph.size());
                     match &allowed {
                         Some(allowed) => {
                             graph.filtered_search(&values, count, |node| allowed.contains(&node))
@@ -928,6 +949,69 @@ mod tests {
         assert_eq!(half.candidates_that_can_be_results(&distances, 1), 6);
     }
 
+    #[test]
+    fn a_search_can_look_at_fewer_candidates_and_the_next_one_does_not() {
+        const DIMENSIONS: usize = 32;
+        let db = crate::Database::open(":memory:").unwrap();
+        let connection = db.connect().unwrap();
+        let empty = crate::Parameters::new();
+        connection.execute("CREATE TABLE items", &empty).unwrap();
+        let mut state = 7u64;
+        let mut vector = || {
+            (0..DIMENSIONS)
+                .map(|_| {
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    (state >> 40) as f32 / (1u64 << 24) as f32 - 0.5
+                })
+                .collect::<Vec<_>>()
+        };
+        connection.execute("BEGIN", &empty).unwrap();
+        for id in 0..3000 {
+            let params = crate::Parameters::from([
+                ("$id".into(), Value::Integer(id)),
+                ("$v".into(), Value::vector32(&vector()).unwrap()),
+            ]);
+            connection
+                .execute(
+                    "INSERT INTO items {id: type::record('items', $id), v: $v}",
+                    &params,
+                )
+                .unwrap();
+        }
+        connection.execute("COMMIT", &empty).unwrap();
+        connection
+            .execute("CREATE SEARCH INDEX items_vec ON items(v) USING VECTOR WITH (dimensions = 32, metric = 'cosine')", &empty)
+            .unwrap();
+        let queries = (0..30)
+            .map(|_| Value::vector32(&vector()).unwrap())
+            .collect::<Vec<_>>();
+        let search = |arguments: &str| {
+            let sql = format!("SELECT id, distance FROM search::vector('items_vec', $v, 10{arguments}) ORDER BY distance, id");
+            queries
+                .iter()
+                .map(|query| {
+                    let params = crate::Parameters::from([("$v".into(), query.clone())]);
+                    connection.execute(&sql, &params).unwrap().rows
+                })
+                .collect::<Vec<_>>()
+        };
+        let usual = search("");
+        let few = search(", NULL, 10");
+        assert!(few.iter().all(|rows| rows.len() == 10));
+        let found_by_both = usual
+            .iter()
+            .zip(&few)
+            .map(|(usual, few)| few.iter().filter(|row| usual.contains(row)).count())
+            .sum::<usize>();
+        assert!(
+            (100..295).contains(&found_by_both),
+            "10 candidates found {found_by_both} of 300"
+        );
+        assert_eq!(search(""), usual);
+        assert_eq!(search(", NULL, 512"), usual);
+    }
     #[test]
     fn graphs_built_by_one_or_more_threads_find_the_nearest_vectors() {
         const DIMENSIONS: usize = 24;
