@@ -599,7 +599,8 @@ pub fn plan_subqueries_from_trigger_when_clause(
 
 /// The names of the select list that a subquery in `HAVING` or `ORDER BY` can use. An expression
 /// with a subquery or a window function is left out: its value does not exist yet at that point.
-/// So is `count(*)`, which would look like the subquery's own `count(*)`.
+/// An aggregate without a column, such as `count(*)`, looks the same as one of the subquery, so it
+/// gets a column of this query.
 fn select_names_for_subqueries(plan: &SelectPlan) -> Result<SelectNames> {
     let mut names = Vec::new();
     for column in &plan.result_columns {
@@ -612,15 +613,67 @@ fn select_names_for_subqueries(plan: &SelectPlan) -> Result<SelectNames> {
                     | ast::Expr::Exists(_)
                     | ast::Expr::InSelect { .. }
                     | ast::Expr::SubqueryResult { .. }
-            ) && !is_window_call(e)
-                && !(is_aggregate_call(e) && !expr_reads_a_column(e));
+            ) && !is_window_call(e);
+            Ok(WalkControl::Continue)
+        })?;
+        if !usable {
+            continue;
+        }
+        let mut expr = column.expr.clone();
+        walk_expr_mut(&mut expr, &mut |e: &mut ast::Expr| -> Result<WalkControl> {
+            usable &= name_a_column_in_aggregate(e, plan.joined_tables());
             Ok(WalkControl::Continue)
         })?;
         if usable {
-            names.push((alias.clone(), column.expr.clone()));
+            names.push((alias.clone(), expr));
         }
     }
     Ok(Arc::new(names))
+}
+
+/// Change `count(*)` to `count(c IS NULL)` and `sum(1)` to `sum(iif(c IS NULL, 1, 1))`, with a
+/// column `c` of `tables`. The value stays the same. Returns false when it cannot be done.
+fn name_a_column_in_aggregate(expr: &mut ast::Expr, tables: &[JoinedTable]) -> bool {
+    if !is_aggregate_call(expr) {
+        return true;
+    }
+    if let ast::Expr::FunctionCall { args, .. } = expr {
+        if args.iter().any(|arg| expr_reads_a_column(arg)) {
+            return true;
+        }
+    }
+    let Some(table) = tables.iter().find(|t| !t.table.columns().is_empty()) else {
+        return false;
+    };
+    let is_null = Box::new(ast::Expr::IsNull(Box::new(ast::Expr::Column {
+        database: None,
+        table: table.internal_id,
+        column: 0,
+        is_rowid_alias: table.table.columns()[0].is_rowid_alias(),
+    })));
+    match expr {
+        ast::Expr::FunctionCallStar { name, filter_over } => {
+            *expr = ast::Expr::FunctionCall {
+                name: name.clone(),
+                distinctness: None,
+                args: vec![is_null],
+                order_by: vec![],
+                within_group: vec![],
+                filter_over: filter_over.clone(),
+            };
+        }
+        ast::Expr::FunctionCall { args, .. } if args.is_empty() => args.push(is_null),
+        ast::Expr::FunctionCall { args, .. } => {
+            let value = args[0].clone();
+            args[0] = Box::new(ast::Expr::Case {
+                base: None,
+                when_then_pairs: vec![(is_null, value.clone())],
+                else_expr: Some(value),
+            });
+        }
+        _ => {}
+    }
+    true
 }
 
 fn is_aggregate_call(expr: &ast::Expr) -> bool {

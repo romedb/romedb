@@ -346,3 +346,110 @@ test outer-aggregate-union {
 expect {
     5
 }
+
+@setup tables
+test select-names-count-star {
+    SELECT count(*) AS n FROM t HAVING EXISTS (SELECT 1 FROM v WHERE x < n);
+}
+expect {
+    4
+}
+
+@setup tables
+test select-names-count-star-grouped {
+    SELECT b, count(*) AS n FROM t GROUP BY b HAVING EXISTS (SELECT 1 FROM v WHERE x = n) ORDER BY b;
+}
+expect {
+    1|2
+}
+
+@setup tables
+test select-names-count-star-beside-own-count {
+    SELECT b, count(*) AS n FROM t GROUP BY b HAVING (SELECT count(*) FROM v WHERE x > n) = 2 ORDER BY b;
+}
+expect {
+    1|2
+}
+
+@setup tables
+test select-names-count-star-order-by {
+    SELECT b, count(*) AS n FROM t GROUP BY b ORDER BY (SELECT -n), b;
+}
+expect {
+    1|2
+    2|1
+    3|1
+}
+
+@setup tables
+test select-names-count-star-filter {
+    SELECT b, count(*) FILTER (WHERE a > 1) AS n FROM t GROUP BY b HAVING (SELECT count(*) FROM v WHERE x > n) = 3 ORDER BY b;
+}
+expect {
+    1|1
+    2|1
+    3|1
+}
+
+@setup tables
+test select-names-count-star-in-expression {
+    SELECT b, count(*) * 2 + 1 AS n FROM t GROUP BY b HAVING n IN (SELECT x FROM v WHERE x = n) ORDER BY b;
+}
+expect {
+    1|5
+    2|3
+    3|3
+}
+
+@setup tables
+test select-names-count-star-with-null-rows {
+    SELECT u.x, count(*) AS n FROM u LEFT JOIN t ON t.a = u.x AND t.b = 1 GROUP BY u.x HAVING EXISTS (SELECT 1 FROM v WHERE x > n) ORDER BY u.x;
+}
+expect {
+    2|1
+    3|1
+    9|1
+}
+
+@setup tables
+test select-names-count-star-no-rows {
+    SELECT count(*) AS n FROM t WHERE a > 100 HAVING EXISTS (SELECT 1 FROM v WHERE x > n);
+}
+expect {
+    0
+}
+
+@setup tables
+test select-names-count-constant {
+    SELECT b, count(1) AS n, sum(2) AS s FROM t GROUP BY b HAVING (SELECT count(1) FROM v WHERE x >= s) > n ORDER BY b;
+}
+expect {
+    2|1|2
+    3|1|2
+}
+
+@setup tables
+test select-names-count-star-row-of-max {
+    SELECT count(*) AS n, max(a), b FROM t HAVING EXISTS (SELECT 1 FROM v WHERE x < n);
+}
+expect {
+    4|5|3
+}
+
+@setup tables
+test select-names-count-star-inside-aggregate {
+    SELECT b, count(*) AS n FROM t GROUP BY b HAVING (SELECT sum(x + n) FROM v) > 13 ORDER BY b;
+}
+expect {
+    1|2
+}
+
+@setup tables
+test select-names-count-star-inside-aggregate-order-by {
+    SELECT b, count(*) AS n FROM t GROUP BY b ORDER BY (SELECT sum(x + n) FROM v), b;
+}
+expect {
+    2|1
+    3|1
+    1|2
+}

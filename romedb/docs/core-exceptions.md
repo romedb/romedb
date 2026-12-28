@@ -16,8 +16,10 @@ outer aggregate can be in the `WHERE` of a subquery. Both were refused, as `no s
 
 - `OuterQueryReference::select_names` in `core/translate/plan.rs` has the names, and
   `find_select_name` in `core/translate/expr/binding.rs` uses one where no column of the same or
-  a nearer query has the name. `count(*)` cannot be used by name yet: in the subquery it looks the
-  same as the subquery's own `count(*)`.
+  a nearer query has the name. `name_a_column_in_aggregate` in `core/translate/subquery.rs` gives an
+  aggregate without a column one of the outer query, such as `count(a IS NULL)` for `count(*)`. In
+  the subquery, `count(*)` looks the same as the subquery's own. An aggregate of only that name, such
+  as `(SELECT sum(n) FROM v)`, is still refused.
 - `move_aggregate_to_enclosing_query` in `core/translate/emitter/mod.rs` gives an aggregate to the
   nearest query with its columns, at any depth, instead of always the next query.
 - `PER_ROW_COLUMN` in the same file is the column name of a `SELECT` whose aggregates stay inside.
