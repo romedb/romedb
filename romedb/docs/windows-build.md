@@ -1,8 +1,9 @@
 # Building RomeDB for Windows x64
 
-From 0.2.47, each release has the Node addon and `romedb.exe` for Windows x64. This page
-records what works, what differs from Linux and how to make the build. The
-[deployment contract](deployment.md) says what a release checks on each system.
+From 0.2.47, each release has the Node addon and `romedb.exe` for Windows x64, and from
+0.2.51 the C library `romedb_c.dll`. This page records what works, what differs from Linux
+and how to make the build. The [deployment contract](deployment.md) says what a release
+checks on each system.
 
 ## What works
 
@@ -42,7 +43,8 @@ RomeDB crates.
 
 ## What is missing
 
-- **A wheel and a C archive.** Releases have the Node addon and the command only.
+- **A wheel.** Releases have the Node addon, the command and the C library only. The C
+  library comes without an import library: load it at run time (`LoadLibrary`).
 - **A build with Microsoft's tools.** Only the LLVM MinGW build is checked. The Node
   addon of that build takes the N-API functions from `node.exe` by name; Electron and
   other hosts with another program name are not checked.
@@ -85,7 +87,7 @@ No Microsoft tool is needed. On Linux x64:
    file names are case-sensitive. Add a folder with a one-line `Windows.h`
    (`#include <windows.h>`) to `CFLAGS_x86_64_pc_windows_gnullvm` and
    `CXXFLAGS_x86_64_pc_windows_gnullvm` with `-I`.
-6. Build: `cargo build --profile romedb-production -p romedb-cli`.
+6. Build: `cargo build --profile romedb-production -p romedb-cli -p romedb-c`.
 
 The Node addon also needs `LIBNODE_PATH`: a folder with an import library
 `libnode.dll.a` made with `dlltool` from the `napi_*` and `node_api_*` exports of

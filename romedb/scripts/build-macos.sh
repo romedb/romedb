@@ -5,17 +5,18 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 strip_and_sign() {
   install_name_tool -id @rpath/romedb.node "$1/libromedb_node.dylib"
-  strip -S "$1/libromedb_node.dylib" "$1/romedb"
-  codesign --force --sign - "$1/libromedb_node.dylib" "$1/romedb"
+  install_name_tool -id @rpath/libromedb_c.dylib "$1/libromedb_c.dylib"
+  strip -S "$1/libromedb_node.dylib" "$1/romedb" "$1/libromedb_c.dylib"
+  codesign --force --sign - "$1/libromedb_node.dylib" "$1/romedb" "$1/libromedb_c.dylib"
 }
 if [ "$1" = strip ]; then strip_and_sign "$2"; exit; fi
 output="$1"
 target=aarch64-apple-darwin
 export MACOSX_DEPLOYMENT_TARGET=12.0
-cargo build --locked --profile romedb-production --target "$target" -p romedb-node -p romedb-cli
+cargo build --locked --profile romedb-production --target "$target" -p romedb-node -p romedb-cli -p romedb-c
 stripped=$(mktemp -d)
 trap 'rm -rf "$stripped"' EXIT
-cp "${CARGO_TARGET_DIR:-target}/$target/romedb-production/"{libromedb_node.dylib,romedb} "$stripped/"
+cp "${CARGO_TARGET_DIR:-target}/$target/romedb-production/"{libromedb_node.dylib,romedb,libromedb_c.dylib} "$stripped/"
 strip_and_sign "$stripped"
 python3 romedb/scripts/pack-platform.py "$target" "$stripped" "$output"
 node romedb/scripts/check-platform-package.mjs "$output"

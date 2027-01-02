@@ -18,9 +18,11 @@ From 0.2.47 there are also builds of the Node addon and the `romedb` command for
 Apple silicon, Windows x64 and Linux ARM64 (glibc 2.35 or later). The Node test suites run
 on each system before a release. The workload, crash and upgrade tests of a release run on
 Linux x64 only, so use Linux x64 for a production server
-where you can. `romedb serve --daemon` needs systemd, so it works on Linux only. Alpine/musl
-and Macs with an Intel processor have no build. The Python wheel and the C library are for
-Linux x64. See [Building RomeDB for Windows x64](windows-build.md) for the differences there.
+where you can. From 0.2.51 the archives of these systems also have the C library in `lib/`
+and its header, `include/romedb.h`; the C ABI check runs on each system. `romedb serve --daemon`
+needs systemd, so it works on Linux only. Alpine/musl and Macs with an Intel processor have
+no build. The Python wheel is for Linux x64. See
+[Building RomeDB for Windows x64](windows-build.md) for the differences there.
 
 The 2.0.0 release record identifies exact supported runtime
 versions and package tests. That evidence was collected on Ubuntu 24.04 under

@@ -1,4 +1,5 @@
 // Installs the packages of one system with npm, as a user does, and runs them there.
+// The C library of the archive is checked with Python.
 // Usage: node check-platform-package.mjs FOLDER_WITH_PACKED_FILES
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -14,7 +15,7 @@ const system = `${process.platform}-${process.arch}`;
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'romedb-platform-'));
 try {
   checkPackage();
-  checkCommand();
+  checkArchive();
   console.log(`RomeDB ${version} installs and runs on ${system}`);
 } finally {
   fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
@@ -58,7 +59,7 @@ function packWithoutAddon(name) {
   return path.join(work, `romedb-${name}-${version}.tgz`);
 }
 
-function checkCommand() {
+function checkArchive() {
   const folder = `romedb-${version}-${system}`;
   const windows = process.platform === 'win32';
   // On Windows, the tar of Git takes `D:` for the name of a computer. The system's own does not.
@@ -67,6 +68,12 @@ function checkCommand() {
   const command = path.join(work, folder, 'bin', windows ? 'romedb.exe' : 'romedb');
   const output = execFileSync(command, ['--version'], { encoding: 'utf8', timeout: 60000 });
   assert(output.includes(version), output);
+
+  assert(fs.existsSync(path.join(work, folder, 'include/romedb.h')));
+  const library = { win32: 'romedb_c.dll', darwin: 'libromedb_c.dylib', linux: 'libromedb_c.so' }[process.platform];
+  execFileSync(windows ? 'python' : 'python3',
+    [fileURLToPath(new URL('check-c-abi.py', import.meta.url)), path.join(work, folder, 'lib', library)],
+    { stdio: 'inherit', timeout: 120000 });
 }
 
 function npm(args, cwd) {
