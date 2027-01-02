@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack the Node addon and the romedb command for a system other than Linux x64.
+"""Pack the Node addon, the romedb command and the C library for a system other than Linux x64.
 
 Usage: pack-platform.py TARGET BUILD_FOLDER OUTPUT_FOLDER [--license FILE]...
 """
@@ -18,15 +18,15 @@ LINUX_X64 = "x86_64-unknown-linux-gnu"
 TARGETS = {
     "aarch64-apple-darwin": {
         "platform": "darwin", "arch": "arm64", "title": "macOS on Apple silicon",
-        "addon": "libromedb_node.dylib", "command": "romedb",
+        "addon": "libromedb_node.dylib", "command": "romedb", "library": "libromedb_c.dylib",
     },
     "aarch64-unknown-linux-gnu": {
         "platform": "linux", "arch": "arm64", "libc": "glibc", "title": "Linux ARM64",
-        "addon": "libromedb_node.so", "command": "romedb",
+        "addon": "libromedb_node.so", "command": "romedb", "library": "libromedb_c.so",
     },
     "x86_64-pc-windows-gnullvm": {
         "platform": "win32", "arch": "x64", "title": "Windows x64",
-        "addon": "romedb_node.dll", "command": "romedb.exe",
+        "addon": "romedb_node.dll", "command": "romedb.exe", "library": "romedb_c.dll",
     },
 }
 NOTICES = ["LICENSE.md", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_CRATE_NOTICES.md", "RUST-LIBRARY-NOTICES.html"]
@@ -55,15 +55,19 @@ def main():
         **notices,
     }, set())
 
-    command = (args.build / target["command"]).read_bytes()
     folder = f"romedb-{version}-{system}"
-    files = {f"bin/{target['command']}": command, **notices}
+    programs = {f"bin/{target['command']}": target["command"], f"lib/{target['library']}": target["library"]}
+    files = {
+        **{name: (args.build / built).read_bytes() for name, built in programs.items()},
+        "include/romedb.h": (ROOT / "romedb/bindings/c/include/romedb.h").read_bytes(),
+        **notices,
+    }
     if target["platform"] == "win32":
         archive = args.output / f"{folder}.zip"
         write_zip(archive, folder, files)
     else:
         archive = args.output / f"{folder}.tar.gz"
-        write_tar(archive, folder, files, {f"bin/{target['command']}"})
+        write_tar(archive, folder, files, set(programs))
     for path in [package, archive]:
         checksum = hashlib.sha256(path.read_bytes()).hexdigest()
         Path(f"{path}.sha256").write_text(f"{checksum}  {path.name}\n")
@@ -96,7 +100,7 @@ def packages(target):
     details = {(p["name"], p["version"]): (p["license"], Path(p["manifest_path"]).parent) for p in metadata["packages"]}
     tree = subprocess.check_output(
         ["cargo", "tree", "--locked", "-e", "normal,build", "--target", target, "-p", "romedb-node",
-         "-p", "romedb-cli", "--prefix", "none", "--format", "{p}"], cwd=ROOT, text=True)
+         "-p", "romedb-cli", "-p", "romedb-c", "--prefix", "none", "--format", "{p}"], cwd=ROOT, text=True)
     found = set()
     for line in tree.splitlines():
         if line.strip():

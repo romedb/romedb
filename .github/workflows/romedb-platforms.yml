@@ -12,6 +12,7 @@ on:
       - romedb/release.json
       - romedb/scripts/pack-platform.py
       - romedb/scripts/check-platform-package.mjs
+      - romedb/scripts/check-c-abi.py
       - romedb/bindings/node/native.cjs
 permissions:
   contents: read
@@ -44,15 +45,15 @@ jobs:
         if: matrix.system == 'win32-x64'
         run: romedb/scripts/set-up-windows-build.sh "$RUNNER_TEMP/windows"
       - name: Build
-        run: cargo build --locked --profile romedb-production -p romedb-node -p romedb-cli
+        run: cargo build --locked --profile romedb-production -p romedb-node -p romedb-cli -p romedb-c
       - name: Strip and pack
         run: |
           build="target/$CARGO_BUILD_TARGET/romedb-production"
           licenses=()
           case "${{ matrix.system }}" in
             darwin-arm64) romedb/scripts/build-macos.sh strip "$build" ;;
-            linux-arm64) strip --strip-debug "$build/libromedb_node.so" "$build/romedb" ;;
-            win32-x64) llvm-strip --strip-debug "$build/romedb_node.dll" "$build/romedb.exe"
+            linux-arm64) strip --strip-debug "$build/libromedb_node.so" "$build/romedb" "$build/libromedb_c.so" ;;
+            win32-x64) llvm-strip --strip-debug "$build/romedb_node.dll" "$build/romedb.exe" "$build/romedb_c.dll"
               licenses=(--license "$RUNNER_TEMP/windows/llvm-mingw/LICENSE.TXT") ;;
           esac
           python3 romedb/scripts/pack-platform.py "$CARGO_BUILD_TARGET" "$build" packed ${licenses[@]+"${licenses[@]}"}
