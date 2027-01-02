@@ -1,0 +1,79 @@
+{
+  "version": "0.2.51",
+  "verifiedAtUtc": "2027-01-02T09:47:11.400079+00:00",
+  "releaseUrl": "https://github.com/romedb/romedb/releases/tag/romedb-v0.2.51",
+  "archiveUrl": "https://github.com/romedb/romedb/releases/download/romedb-v0.2.51/romedb-0.2.51-linux-x64.tar.gz",
+  "archiveSha256": "a8d0242753c57aad2a7c582744492346eccfc8569d691b1d656314faadf3f281",
+  "archiveBytes": 108349395,
+  "archiveReproduced": "the downloaded tar.gz is byte-identical to the archive built from the assembled bundle (fixed owner and commit-time mtimes)",
+  "sourceCommit": "fb116f40f070d08dcbc4a595e800501b48cd948b",
+  "sourceArchiveSha256": "211357e28ef9e954bc33901570822a49482c40f9ffdd8367dfb4a72395f8460a",
+  "anonymousDownload": true,
+  "outerChecksumMatches": true,
+  "internalChecksumsPass": true,
+  "internalFiles": 608,
+  "sourceArchiveMatchesTag": "the tag is on the manifest's source commit and the source archive has the manifest's checksum",
+  "cAbiSmoke": "not repeated on the download; the c-abi group passed on the same files before assembly",
+  "cliVersion": "bin/romedb --version prints 'romedb 0.2.51'",
+  "nodePackageAsset": {
+    "url": "https://github.com/romedb/romedb/releases/download/romedb-v0.2.51/romedb-node-0.2.51.tgz",
+    "sha256": "559881e6a164e61eeb4628920af5a53121e63a1e7d711b598f62fe4d66598fbd",
+    "bytes": 16083304,
+    "matchesBundle": "byte-identical to packages/romedb-node-0.2.51.tgz in the archive"
+  },
+  "npmPackage": {
+    "url": "https://www.npmjs.com/package/@romedb/node/v/0.2.51",
+    "tarball": "https://registry.npmjs.org/@romedb/node/-/node-0.2.51.tgz",
+    "matchesAsset": "the registry tarball is byte-identical to romedb-node-0.2.51.tgz",
+    "dependsOn": "@romedb/client 0.2.51",
+    "publishedBy": "GitHub Actions run https://github.com/romedb/romedb/actions/runs/53278704299 of npm-publish.yml through npm trusted publishing, without an npm token",
+    "provenance": "npm audit signatures reports a verified attestation; transparency log https://search.sigstore.dev/?logIndex=4700945844"
+  },
+  "consumerChecks": "from clean npm installs of @romedb/client and @romedb/node 0.2.51, on Node 22.0.0 and 24.19.0: one installed copy of @romedb/client; Record is the same class through @romedb/client and @romedb/node/client; @romedb/client/uploads gives createUploader as CommonJS and as an ES module; db.files of a Cloud connection has its calls, with the job calls and createDownloadUrls; openEmbedded allows four active requests, each of twelve reads started beside writes contains the writes sent before it, and a read of 1,500,000 rows is not stopped by a work limit; waitForJob returns a job that ends as skipped, with its reason; floats written as parameters and computed in a query come back with the same values; an array and an object written as SET values of UPDATE, and an array in ON CONFLICT DO UPDATE, are stored; a null test on a field that holds an array or an object answers, in both directions; a plain path reads a field of the linked record in the select list and the WHERE clause; embedded writes made together keep their own results; a streamed exportFile gives the whole database file and leaves no file beside the database; the released bin/romedb serve stores a 9 MiB file sent by the published client in two parts, shows its row in romedb_files, gives its bytes back through one and through several download URLs, reports usage, answers \"unavailable\" to a job and removes the bytes on delete; it also stores all of 300 writes that 12 clients send to three rows at the same time, and a signed file URL answers one byte range and HEAD; a write that is refused twice with 409 database_moving is sent again with the same request ID and applied once, and a refused read is answered; a vector index over 4,000 vectors finds every one of them, and `romedb serve` refuses none of 320 writes that 8 clients send at the same time; GROUP BY over 24,000 documents gives the right totals with 7 and with 20,000 groups; HAVING and ORDER BY of a grouped query find the right groups when their subquery reads a column that is not selected; db.files.uploadPath stores a 20 MB file in the released romedb serve and gives its bytes back, and declares the whole size of a 5 GB file; columns beside min() and max() come from the row with that value, on tables and collections, and no confirmed write is missing after a kill; subqueries over missing rows have the right values and a subquery in FROM reads the outer query, also through romedb serve; a nested WITH query hides an outer one with the same name, also in its subqueries; a subquery in HAVING or ORDER BY reads the select-list names and the totals of the outer query, and the column beside max() comes from its row; the name of a count(*) works in a subquery; search::vector takes a number of candidates, keeps its allowed IDs and refuses a wrong number; statements that are run again see each added column and a table that was made new; the archive of each system has its C library, with the exported functions of include/romedb.h, and the header; in an embedded database CREATE TABLE romedb_mine and an INSERT into romedb_files are refused, and the 0.2.28 statements still run. pnpm add of the romedb-node-0.2.51.tgz asset URL alone installs @romedb/client 0.2.51 from the registry, and the embedded checks pass there",
+  "workersCheck": "not repeated in workerd: @romedb/client has no change but its version",
+  "cloudCheck": "not run: RomeDB Cloud stays on 0.2.50 when this record is written",
+  "manifestSha256": "e1fa6ab6bba168c8ca637e8ac125aa1a653a410af56cbcb7cb09b90b485c7682",
+  "clientPackageAsset": {
+    "url": "https://github.com/romedb/romedb/releases/download/romedb-v0.2.51/romedb-client-0.2.51.tgz",
+    "sha256": "73ee74038f19ed722b236767efc24fb56452440fb9b30bb45c12a6b5856fa45d",
+    "bytes": 63314,
+    "matchesBundle": "byte-identical to packages/romedb-client-0.2.51.tgz in the archive"
+  },
+  "npmClientPackage": {
+    "url": "https://www.npmjs.com/package/@romedb/client/v/0.2.51",
+    "tarball": "https://registry.npmjs.org/@romedb/client/-/client-0.2.51.tgz",
+    "matchesAsset": "the registry tarball is byte-identical to romedb-client-0.2.51.tgz",
+    "publishedBy": "the same run, before @romedb/node",
+    "provenance": "npm audit signatures reports a verified attestation; transparency log https://search.sigstore.dev/?logIndex=4700944962"
+  },
+  "platformPackages": {
+    "builtFrom": "fb116f40f070d08dcbc4a595e800501b48cd948b",
+    "tests": "on each system, a clean npm install of the packages, the romedb command, the C ABI check of the C library and the 178 Node package tests, on GitHub's machines with Node 22.12.0 and 24.19.0",
+    "assets": {
+      "romedb-node-darwin-arm64-0.2.51.tgz": {
+        "sha256": "3d9f7f0737eef0a7a6eaac8d211051955e3f59e74889fce2dea7077e29e50109",
+        "bytes": 13330997
+      },
+      "romedb-0.2.51-darwin-arm64.tar.gz": {
+        "sha256": "9271104c3dc9e22472aaab876ddd8fa061eba1abfcede83f75c2fb2db53d7b56",
+        "bytes": 30648650
+      },
+      "romedb-node-linux-arm64-0.2.51.tgz": {
+        "sha256": "2dfc2e9551d593a96fb38a3ba1d74504f7ea8c64e75bc6edebb2ce527ffd080e",
+        "bytes": 14840370
+      },
+      "romedb-0.2.51-linux-arm64.tar.gz": {
+        "sha256": "310b15aae46feff0a19a85ae0341e698d6fef7f761dcde01b1949dc4dfe1d3c4",
+        "bytes": 33945450
+      },
+      "romedb-node-win32-x64-0.2.51.tgz": {
+        "sha256": "ab4ffad9663ea35d644b66ef1a82527f1a8ac8cdbacd44c37b6f28cc444b0056",
+        "bytes": 15191795
+      },
+      "romedb-0.2.51-win32-x64.zip": {
+        "sha256": "6b530ace12188e0515e880450339258c2ff3fbb12ed567a17206c570ca94f333",
+        "bytes": 34698113
+      }
+    }
+  }
+}
