@@ -1,8 +1,8 @@
 # RomeDB embedded database
 
-RomeDB and RomeQL [0.2.50 are released for Linux, macOS and Windows](docs/release-0.2.50.md),
+RomeDB and RomeQL [0.2.51 are released for Linux, macOS and Windows](docs/release-0.2.51.md),
 with native Rust, Node.js/TypeScript, Python, PHP, Swift, C# and Go clients.
-See the [verified download](docs/release-0.2.50-download.json),
+See the [verified download](docs/release-0.2.51-download.json),
 [implementation status](docs/status.md),
 [language contracts](docs/v2.2-language.md) and [engine provenance](UPSTREAM.md).
 
